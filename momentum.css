@@ -1,3 +1,58 @@
+/* Training controls share the phone's existing dialog and navigation system. */
+.tool-row, .frequency, .jump-total { display:flex; align-items:center; gap:8px }
+.tool-row button { margin:0; flex:1; min-height:44px; font-size:14px; padding:9px 6px }
+.launches { margin:0 0 14px }
+.launches button { display:flex; align-items:center; justify-content:center; gap:9px; background:var(--card); border-radius:14px }
+.launches span,.library-row span { color:var(--accent); font-size:20px; line-height:1 }
+.launches button:last-child span { color:var(--accent2) }
+button.guide-btn { display:block; color:var(--accent2); margin:4px 0; padding:8px 0; min-height:38px; font-size:14px; border:0; background:transparent }
+button.guide-btn.compact { margin:0 0 0 auto; width:42px; height:42px; flex-shrink:0; font-size:21px; border:1px solid var(--line); border-radius:50% }
+.form-list { height:50dvh; min-height:190px; overflow:auto; overscroll-behavior:contain }
+button.library-row { display:flex; align-items:center; justify-content:space-between; width:100%; padding:13px 6px; margin:0; border:0; border-top:1px solid var(--line); background:none; border-radius:0; text-align:left }
+.form-video { width:100%; display:block; margin-top:14px; background:#182125; border-radius:18px; aspect-ratio:3/2; max-height:44dvh; object-fit:contain }
+.form-video[hidden] { display:none }
+.write-warning { color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:18px; width:min(90vw,420px); padding:20px; margin:auto; position:fixed; inset:0; z-index:9999 }
+.write-warning::backdrop { background:#090c0bd9 }
+.film-tools { margin:8px 0 12px }
+.film-tools button { min-height:36px; min-width:98px }
+.cue-step { display:grid; grid-template-columns:66px 1fr; gap:8px; padding:11px 0; font-size:15px; border-top:1px solid var(--line) }
+.cue-step b { color:var(--accent); font-size:13px; line-height:1.65 }
+.change-note { margin-top:3px; color:var(--accent); font-size:12px; font-weight:600 }
+.mix-summary { margin-top:10px; font-size:13px; line-height:1.4 }
+.program .action,.check-card .action { margin-top:6px }
+.check-card { background:linear-gradient(116deg,#202639 0%,#1c212a 70%); border-color:#394050 }
+.check-card .eyebrow,.check-card .action { color:#c5d4ff }
+.check-card h2 { margin:12px 0 4px }
+.check-card p { margin:6px 0 12px }
+.check-card button.action { background:#30384b; border:none }
+.check-steps { display:flex; gap:4px; margin:14px 0 }
+.check-steps i { flex:1; height:6px; border-radius:4px; background:#384251 }
+.check-steps .lit { background:var(--accent2) }
+.frequency,.jump-total { justify-content:space-between; font-size:14px; margin:14px 0 }
+.frequency select { margin:0; width:auto; max-width:58%; padding:10px 4px; font-size:14px }
+.jump-total { padding:12px; border-radius:10px; background:var(--card2); color:var(--accent) }
+.result-grid { margin:12px 0 }
+.result-line { display:grid; grid-template-columns:1fr auto minmax(64px,auto); gap:9px; align-items:center; font-size:14px; padding:10px 0; border-bottom:1px solid #ffffff20 }
+.result-line span { text-align:right; white-space:nowrap }
+.badge-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
+.medal { padding:13px 8px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:6px; border-radius:16px; background:var(--card2); font-size:14px }
+.medal svg { width:56px; color:var(--accent) }
+.medal:nth-child(2n) svg { color:var(--accent2) }
+.medal:nth-child(3n) svg { color:#ffd578 }
+.medal .small { font-size:12px }
+.power-entry { display:flex; margin-top:12px; gap:8px; flex-wrap:wrap }
+.power-entry>* { flex:1 0 105px; margin:0 }
+.power-entry .logbtn { min-height:46px; margin:0 }
+@media(prefers-reduced-motion:no-preference) {
+  .sheet-back .sheet { transform:translateY(16px); transition:transform .17s ease-out }
+  .sheet-back.show .sheet { transform:none }
+  .bfill.prog, .prog .bfill, .check-steps .lit { animation:fill-in .25s ease-out; transform-origin:left }
+  .medal svg { animation:press .32s ease-out }
+  @keyframes fill-in { from { transform:scaleX(.65) } }
+  @keyframes press { from { transform:translateY(-4px) scale(.86) } 70% { transform:scale(1.08) } }
+}
+@media(prefers-reduced-motion:reduce) { .sheet-back { transition:none } }
+
 /* High contrast in the gym, with locally available system fonts. */
 :root {
   --bg:#101211; --card:#1b1e1c; --card2:#282c29; --line:#363b37; --grid:#353b36;

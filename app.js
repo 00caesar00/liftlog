@@ -9,7 +9,7 @@ const { MUSCLES, MUSCLE_LABEL, KIND_LABEL, LOAD_NOTE, e1rm, parseTarget, canon, 
    v2 lives under a new key. The v1 key is left untouched as a local safety copy.       */
 const KEY = 'liftlog.db';
 const KEY_V1 = 'liftlog.db.v1';
-let unreadable = false;
+let unreadable = false, paused = false, savedText = null;
 let db = load();
 /* UI state that has to survive a lock/unlock, or iOS quietly reloading the app: half-entered sets,
    the rest timer, collapsed cards, where you were. Stays on the phone, never synced. */
@@ -17,7 +17,7 @@ const KEY_UI = 'liftlog.ui';
 const UI_BLANK = () => ({ drafts: {}, rest: null, open: {}, where: null });
 let uiState = loadUi();
 function loadUi() { try { return Object.assign(UI_BLANK(), JSON.parse(localStorage.getItem(KEY_UI) || '{}')); } catch (e) { return UI_BLANK(); } }
-function saveUi() { try { localStorage.setItem(KEY_UI, JSON.stringify(uiState)); } catch (e) {} }
+function saveUi() { if (paused || unreadable) return; try { localStorage.setItem(KEY_UI, JSON.stringify(uiState)); } catch (e) {} }
 function validSession(s) {
   return !!s && typeof s.id === 'string' && !!s.id && /^\d{4}-\d{2}-\d{2}$/.test(s.date) &&
     addDays(s.date, 0) === s.date && Array.isArray(s.ex) &&
@@ -32,19 +32,53 @@ function checkedLog(data) {
 }
 function load() {
   try {
-    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(KEY_V1);
+    savedText = localStorage.getItem(KEY);
+    const raw = savedText ?? localStorage.getItem(KEY_V1);
     return raw === null ? C.migrate(C.DEFAULT_DB) : checkedLog(JSON.parse(raw));
   } catch (e) {
     // Never replace an unreadable phone log with startup defaults.
     unreadable = true; console.error(e); return C.migrate(C.DEFAULT_DB);
   }
 }
+// Compare against the last complete copy observed by this tab. A storage event
+// can arrive too late, particularly when a suspended tab wakes during a workout.
+function pauseWrites(problem) {
+  if (paused) return false;
+  paused = true;
+  if (document.body) {
+    const warning = el('dialog','write-warning');
+    warning.append(el('h2','','Saving paused'),el('p','',problem),
+      el('p','muted small','Download this window’s copy before reloading if it has unsaved work. Reloading opens the last saved log on this device.'),
+      btn('primary big','Download this copy',downloadBackup),
+      btn('big','Reload saved log',() => { if (confirm('Reload and leave this window’s unsaved changes behind?')) location.reload(); }));
+    warning.oncancel = e => e.preventDefault();
+    document.body.appendChild(warning);
+    if (warning.showModal) warning.showModal();
+    else warning.setAttribute('open','');
+  }
+  return false;
+}
+function localCurrent() {
+  if (unreadable || paused) return false;
+  try {
+    return localStorage.getItem(KEY) === savedText || pauseWrites('LiftLog changed in another window. This copy has stopped writing to the device and GitHub.');
+  } catch (e) { return pauseWrites('Could not check the saved log. Check this device’s storage access.'); }
+}
+function writeLog(next) {
+  if (!localCurrent()) return false;
+  const text = JSON.stringify(next);
+  localStorage.setItem(KEY, text);
+  savedText = text;
+  return true;
+}
 function save(markDirty) {
-  if (unreadable) return;
+  if (unreadable || paused) return false;
   if (markDirty) { db.dirty = true; db.changedAt = new Date().toISOString(); }
-  try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('Could not save locally: ' + e.message); }
+  try { if (!writeLog(db)) return false; }
+  catch (e) { return pauseWrites('This device could not save your changes. Check available storage.'); }
   paintSyncBadge();
   if (markDirty) scheduleSync();
+  return true;
 }
 
 /* ---------------- GitHub sync (Git Data API: one atomic commit per sync) ---------------- */
@@ -117,6 +151,7 @@ const GH = {
     if (entries.length) {
       const nt = await this.req('POST', '/git/trees', { base_tree: tree, tree: entries }, null, settings);
       const nc = await this.req('POST', '/git/commits', { message, tree: nt.sha, parents: [head] }, null, settings);
+      if (!localCurrent()) throw new Error('Device log changed before sync completed');
       await this.req('PATCH', '/git/refs/heads/' + br, { sha: nc.sha, force: false }, null, settings);
     }
     return { changed: entries.length, revision: journalRevision(next) };
@@ -183,7 +218,7 @@ async function checkBaseline(source, settings, snapshot, state, revision) {
 let syncing = null, restoring = false, syncTimer = null, lastSyncAt = 0;
 async function syncNow(silent, reason) {
   if (!GH.ok()) { if (!silent) toast('Add your GitHub details in Settings first'); return false; }
-  if (restoring || unreadable) return false;
+  if (restoring || !localCurrent()) return false;
   // a sync already in flight was built from older data: let it land, then send what changed since
   if (syncing) return syncing.then(ok => ok && db.dirty ? syncNow(silent, reason) : ok);
   setSyncState('syncing');
@@ -217,7 +252,8 @@ async function syncNow(silent, reason) {
       if (db.changedAt === stamp && syncData(db) === state) db.dirty = false;
       db.lastSync = new Date().toISOString(); lastSyncAt = Date.now();
       delete db.lastSyncError;
-      save(); setSyncState(db.dirty ? 'dirty' : 'ok');
+      if (!save()) return false;
+      setSyncState(db.dirty ? 'dirty' : 'ok');
       if (!silent) toast(r.changed ? 'Synced to GitHub' : 'Already up to date');
       return true;
     } catch (e) {
@@ -239,7 +275,7 @@ function scheduleSync() {
 }
 async function restoreFromGitHub() {
   if (!GH.ok()) { toast('Add your GitHub details first'); return false; }
-  if (restoring || unreadable) return false;
+  if (restoring || !localCurrent()) return false;
   restoring = true;
   try {
     if (syncing) await syncing;
@@ -265,8 +301,9 @@ async function restoreFromGitHub() {
     next.syncBaseline = { target: syncTarget(settings), revision: journalRevision(snapshot.existing) };
     delete next.lastSyncError;
     const backup = { ...source, settings: { ...source.settings, token: '', apiKey: '' } };
+    if (!localCurrent()) return false;
     localStorage.setItem(RESTORE_BACKUP_KEY, JSON.stringify(backup));
-    localStorage.setItem(KEY, JSON.stringify(next));
+    if (!writeLog(next)) return false;
     db = next;
     render(); paintSyncBadge(); toast('Restored ' + db.sessions.length + ' sessions');
     return true;
@@ -345,10 +382,12 @@ const showTarget = (t, rest) => { const base = String(t || '').replace(/\s*\bres
 const countSets = a => (a.ex || []).reduce((n, e) => n + (e.sets || []).length, 0);
 
 /* ---------------- session logic ---------------- */
-function lastPerformance(name, excludeId) {
+function regularHistory() {
+  return db.sessions.filter(x => x.id !== db.active?.id && !x.quick && !x.checkIn).sort(byDateDesc);
+}
+function lastPerformance(name, history) {
   const n = canon(name, db);
-  const s = db.sessions.filter(x => x.id !== excludeId && !x.quick).sort(byDateDesc);
-  for (const sess of s) {
+  for (const sess of history) {
     const e = (sess.ex || []).find(x => canon(x.name, db) === n && (x.sets || []).length);
     if (e) { const E = readEntry(db, sess, e); return { date: sess.date, E, e1rm: E.best }; }
   }
@@ -369,8 +408,8 @@ function startSession(plan) {
   if (db.active) return;
   const p = plan || db.plan || fallbackPlan();
   db.active = {
-    id: 's' + Date.now(), date: today(), day: p.day || 'Session', ...(p.quick ? { quick: true } : {}), start: new Date().toISOString(), notes: '',
-    ex: (p.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', cue: e.cue || '', rest: e.rest || undefined, sets: [] }))
+    id: 's' + Date.now(), date: today(), day: p.day || 'Session', ...(p.quick ? { quick: true } : {}), ...(p.checkIn ? { checkIn:true } : {}), start: new Date().toISOString(), notes: '',
+    ex: (p.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', cue: e.cue || '', ...(e.changed ? {changed:true} : {}), rest: e.rest || undefined, sets: [] }))
   };
   uiState.open = {}; uiState.drafts = {}; saveUi();
   save(true); go('today'); wake(true);
@@ -396,8 +435,11 @@ function finishSession(auto) {
   }
   a.end = auto ? lastActivity(a) : new Date().toISOString();
   a.ex = logged;
+  // Finishing after just the optional power primer keeps the full plan queued.
+  const powerOnly = logged.every(e => exInfo(e.name,db).kind === 'power');
+  if (powerOnly && !a.quick) { a.day = 'Power practice'; delete a.checkIn; }
   db.sessions.push(a); db.active = null; wake(false); stopRest(); uiState.drafts = {}; uiState.open = {}; saveUi();
-  if (!a.quick && db.plan && db.plan.day === a.day) db.plan = null;
+  if (!powerOnly && !a.quick && !a.checkIn && db.plan && db.plan.day === a.day) db.plan = null;
   save(true); render();
   if (auto) { toast('Closed ' + a.day + ' from ' + fmtDate(a.date) + ' at its last set'); syncNow(true); return; }
   window.scrollTo(0, 0);
@@ -573,6 +615,7 @@ function openSheet(build) {
 }
 function closeSheet() {
   if (!ui.sheet) return;
+  ui.sheet.querySelector('.sheet').dispatchEvent(new Event('dismiss'));
   ui.sheet.remove(); ui.sheet = null;
   document.querySelectorAll('header, #main, nav, #rest').forEach(n => n.inert = false);
   ui.opener?.focus({ preventScroll:true });
@@ -605,16 +648,17 @@ function editSetSheet(entry, idx, onDone) {
     sh.appendChild(el('div', 'kicker', 'Edit set ' + (idx + 1)));
     sh.appendChild(el('h3', '', info.name));
     const g = el('div', 'entry');
-    g.appendChild(numField('Weight', v.w, info.step, x => v.w = x, { min: 0 }));
+    if (!Studio.isJump(info.name)) g.appendChild(numField('Weight', v.w, info.step, x => v.w = x, { min: 0 }));
     g.appendChild(numField('Reps', v.r, 1, x => v.r = x, { min: 0 }));
-    g.appendChild(numField('RIR', v.rir, 1, x => v.rir = x, { min: 0 }));
+    if (info.kind !== 'power') g.appendChild(numField('RIR', v.rir, 1, x => v.rir = x, { min: 0 }));
     sh.appendChild(g);
     const wt = el('label', 'toggle'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = v.warm;
     cb.onchange = () => v.warm = cb.checked; wt.appendChild(cb); wt.appendChild(el('span', '', 'Warm-up set (not counted)'));
     sh.appendChild(wt);
     const row = el('div', 'btnrow');
     row.appendChild(btn('primary', 'Save', () => {
-      Object.assign(s, { w: v.w, r: v.r, rir: v.rir, t: v.warm ? 'w' : 'n' });
+      if (info.kind === 'power' && (!Number.isInteger(v.r) || v.r < 1)) return toast('Enter a whole number of reps');
+      Object.assign(s, { w: v.w, r: v.r, rir: info.kind === 'power' ? '' : v.rir, t: v.warm ? 'w' : 'n' });
       closeSheet(); save(true); onDone && onDone(); render();
     }));
     row.appendChild(btn('', 'Delete set', () => { entry.sets.splice(idx, 1); closeSheet(); save(true); onDone && onDone(); render(); }));
@@ -658,6 +702,8 @@ function pickExerciseSheet(title, onPick, exclude, suggest) {
 function viewToday(root) {
   if (db.active) return viewActive(root);
   Momentum.week(root);
+  Studio.todayTools(root);
+  const training = LiftTraining.snapshot(db);
   const plan = db.plan;
   const last = C.sessionDates(db).filter(d => d <= today()).pop();
   const quickFirst = !last || daysAgo(last) >= 7;
@@ -668,22 +714,26 @@ function viewToday(root) {
     if (plan.focus) c.appendChild(el('p', 'muted', plan.focus));
     if (plan.brief) { const b = el('div', 'brief', plan.brief); c.appendChild(b); }
     const list = el('div', 'exlist');
+    const history = regularHistory();
     (plan.ex || []).forEach(e => {
       const row = el('div', 'exrow');
       const l = el('div', ''); l.appendChild(el('div', 'exname', canon(e.name, db))); l.appendChild(el('div', 'muted small', showTarget(e.target, e.rest)));
       row.appendChild(l);
-      const lp = lastPerformance(e.name);
-      if (lp) row.appendChild(el('div', 'muted small right', 'last ' + lp.E.work.map(s => setStr(s, lp.E.info)).join(', ')));
+      const lp = lastPerformance(e.name, history);
+      if (lp && lp.E.work.length) row.appendChild(el('div', 'muted small right', 'last ' + lp.E.work.map(s => setStr(s, lp.E.info)).join(', ')));
       list.appendChild(row);
     });
     c.appendChild(list);
     if (plan.notes) c.appendChild(el('p', 'note', plan.notes));
     c.appendChild(btn('primary big', 'Start session', () => startSession(plan)));
+    if (plan.ex?.length > 2) c.appendChild(btn('', 'Mix it up', () => Studio.showMix(plan)));
     c.appendChild(btn('ghost', 'Clear plan', () => { db.plan = null; save(true); render(); }));
   } else {
-    Momentum.program(root, fallbackPlan());
+    Studio.program(root, fallbackPlan(), training);
   }
   if (!quickFirst) Momentum.quickCard(root);
+
+  Studio.checkCard(root, training.check, true);
 
   // handoff: paste (always) + ask the coach (when an API key is set)
   const h = card(root, 'Load a plan');
@@ -731,6 +781,7 @@ function viewActive(root) {
   const a = db.active;
   const head = card(root, 'In progress · ' + fmtDate(a.date));
   head.appendChild(el('h2', '', a.day));
+  if (a.checkIn) head.appendChild(el('div','session-mode','Warm up first. Leave two reps in reserve. Log two lifts to complete the check-in.'));
   if (a.quick) head.appendChild(el('div', 'session-mode', 'Quick play · Keep it light. Finish whenever you like.'));
   const meta = el('div', 'muted small'); meta.id = 'actMeta'; head.appendChild(meta);
   const planned = a.ex.reduce((n, e) => n + (parseTarget(e.target).sets || 0), 0);
@@ -741,6 +792,7 @@ function viewActive(root) {
   }
   paintActiveMeta();
 
+  const history = a.quick ? [] : regularHistory();
   a.ex.forEach((e, ei) => {
     const info = exInfo(e.name, db), t = parseTarget(e.target);
     const done = (e.sets || []).length, workDone = C.warmupFlags(e.sets, info).filter(w => !w).length;
@@ -758,21 +810,23 @@ function viewActive(root) {
     c.appendChild(top);
     if (!open) return;
 
-    const lp = lastPerformance(e.name, a.id);
-    if (lp && !a.quick) c.appendChild(el('div', 'lastline', 'Last ' + fmtDate(lp.date) + ': ' + lp.E.work.map(s => setStr(s, info) + (s.rir !== '' ? '@' + s.rir : '')).join('  ') + '  ·  e1RM ' + lp.e1rm));
+    const power = info.kind === 'power';
+    Studio.guideButton(c,e.name);
+    const lp = power || a.quick ? null : lastPerformance(e.name,history);
+    if (lp && lp.E.work.length) c.appendChild(el('div', 'lastline', 'Last ' + fmtDate(lp.date) + ': ' + lp.E.work.map(s => setStr(s, info) + (s.rir !== '' ? '@' + s.rir : '')).join('  ') + '  ·  e1RM ' + lp.e1rm));
     if (e.cue) c.appendChild(el('div', 'note', e.cue));
-    c.appendChild(el('div', 'muted tiny-note', 'Weight is ' + (LOAD_NOTE[info.load] || '') + (info.perSide ? ' · log each side as its own set' : '')));
+    if (!power) c.appendChild(el('div', 'muted tiny-note', 'Weight is ' + (LOAD_NOTE[info.load] || '') + (info.perSide ? ' · log each side as its own set' : '')));
 
     const flags = C.warmupFlags(e.sets, info);
     (e.sets || []).forEach((s, si) => {
       const r = el('div', 'setrow' + (flags[si] ? ' warm' : ''));
       r.onclick = () => editSetSheet(e, si);
       r.appendChild(el('div', 'setno', flags[si] ? 'W' : String(flags.slice(0, si + 1).filter(x => !x).length)));
-      r.appendChild(el('div', 'setval', setStr(s, info) + (hasRir(s) ? '  @' + s.rir : '')));
-      r.appendChild(el('div', 'muted small', flags[si] ? 'warm-up' : 'e1RM ' + e1rm(C.effLoad(db, info, s.w, a.date), s.r)));
+      r.appendChild(el('div', 'setval', power ? s.r + ' reps' : setStr(s, info) + (hasRir(s) ? '  @' + s.rir : '')));
+      r.appendChild(el('div', 'muted small', flags[si] ? 'warm-up' : power ? 'power' : 'e1RM ' + e1rm(C.effLoad(db, info, s.w, a.date), s.r)));
       c.appendChild(r);
     });
-    c.appendChild(setEntry(e, lp, info, t));
+    c.appendChild(power ? Studio.powerEntry(e,info,t) : setEntry(e, lp, info, t));
   });
 
   const add = card(root, null);
@@ -799,8 +853,13 @@ function exerciseMenu(a, ei) {
   const e = a.ex[ei];
   openSheet(sh => {
     sh.appendChild(el('div', 'kicker', exInfo(e.name, db).name));
-    sh.appendChild(btn('big', 'Swap for another exercise', () => pickExerciseSheet('Swap ' + e.name + ' for', n => {
+    if (!e.sets.length) sh.appendChild(btn('big', 'Swap for another exercise', () => pickExerciseSheet('Swap ' + e.name + ' for', n => {
       const from = e.name; e.name = canon(n, db);
+      delete uiState.drafts[a.id + '|' + from]; saveUi();
+      e.cue = ''; e.changed = true; e.rest = exInfo(e.name,db).rest;
+      if (exInfo(e.name,db).kind === 'power') e.target = '2x3';
+      else if (exInfo(from,db).kind === 'power') e.target = '';
+      else e.target = e.target.replace(/-?\d+(?:\.\d+)?\s*(?:lbs?|kg)\b/ig,'').trim();
       a.notes = (a.notes ? a.notes + ' ' : '') + '[swapped ' + from + ' → ' + e.name + ']';
       save(true); render();
     }, e.name, sameMovement(e.name))));
@@ -814,16 +873,18 @@ function exerciseMenu(a, ei) {
 function setEntry(e, lp, info, t) {
   const prev = (e.sets || [])[e.sets.length - 1];
   const quick = db.active.quick;
-  const lastWork = lp && !quick ? lp.E.work[lp.E.work.length - 1] : null;
+  const pickWeight = quick || db.active.checkIn || e.changed;
+  const lastWork = lp && !pickWeight ? lp.E.work[lp.E.work.length - 1] : null;
   let w = prev ? prev.w : lastWork ? lastWork.w : 0, r = prev ? prev.r : lastWork ? lastWork.r : 8;
   let rir = prev && hasRir(prev) ? prev.rir : t.rir !== null ? t.rir : 2;
   if (!prev && e.target) {                         // aim at the top of the range, at the prescribed load
     if (t.hi) r = t.hi;
     if (t.load !== null) w = info.load === 'assisted' ? Math.abs(t.load) : Math.max(0, t.load);
   }
-  const chooseLoad = quick && info.load !== 'bw' && info.load !== 'assisted';
+  const chooseLoad = pickWeight && info.load !== 'bw' && info.load !== 'assisted';
   if (chooseLoad && !prev) w = null;
-  if (quick && !prev && t.lo) r = t.lo;
+  if (pickWeight && !prev && t.lo) r = t.lo;
+  if (db.active.checkIn && prev?.t === 'w') { w = null; r = t.lo || 5; rir = t.rir ?? 2; }
   let warm = false;
   const dk = db.active.id + '|' + e.name, d = uiState.drafts[dk];
   if (d) { w = d.w; r = d.r; rir = d.rir; warm = !!d.warm; }
@@ -835,7 +896,7 @@ function setEntry(e, lp, info, t) {
   const wb = btn('warmbtn' + (warm ? ' on' : ''), 'Warm-up', () => { warm = !warm; wb.classList.toggle('on', warm); keep(); });
   box.appendChild(wb);
   box.appendChild(btn('primary logbtn', 'Log set', () => {
-    if (chooseLoad && w === null) { toast('Choose a light weight first'); box.querySelector('input').focus(); return; }
+    if (chooseLoad && !(w > 0)) { toast('Choose a light weight first'); box.querySelector('input').focus(); return; }
     if (!r) return;
     const best = warm ? 0 : bestEver(e.name, db.active.id);
     e.sets.push({ w, r, rir, t: warm ? 'w' : 'n', at: new Date().toISOString() });
@@ -858,7 +919,8 @@ function viewHistory(root) {
       const E = readEntry(db, sess, e);
       const r = el('div', 'exrow');
       r.appendChild(el('div', 'exname small', E.name));
-      r.appendChild(el('div', 'muted small right', E.work.map(x => setStr(x, E.info)).join(', ')));
+      r.appendChild(el('div','muted small right', E.info.kind === 'power'
+        ? E.sets.map(s => s.r + ' reps').join(', ') : E.work.map(x => setStr(x, E.info)).join(', ')));
       c.appendChild(r);
     });
     c.appendChild(el('div', 'muted small', 'Volume ' + sessionVolume(sess, db).toLocaleString() + ' ' + unit()));
@@ -881,12 +943,13 @@ function viewSession(root, id) {
     l.appendChild(el('div', 'muted small', (e.target || '') + (E.raw !== E.name ? ' · logged as ' + E.raw : '')));
     l.onclick = () => go('lift:' + E.name);
     top.appendChild(l); c.appendChild(top);
+    Studio.guideButton(c,E.name);
     E.sets.forEach((s, si) => {
       const r = el('div', 'setrow' + (s.warm ? ' warm' : ''));
       r.onclick = () => editSetSheet(e, si);
       r.appendChild(el('div', 'setno', s.warm ? 'W' : String(E.sets.slice(0, si + 1).filter(x => !x.warm).length)));
-      r.appendChild(el('div', 'setval', setStr(s, E.info) + (s.rir !== '' ? '  @' + s.rir : '')));
-      r.appendChild(el('div', 'muted small', s.warm ? 'warm-up' : 'e1RM ' + s.e1));
+      r.appendChild(el('div', 'setval', E.info.kind === 'power' ? s.r + ' reps' : setStr(s, E.info) + (s.rir !== '' ? '  @' + s.rir : '')));
+      r.appendChild(el('div', 'muted small', s.warm ? 'warm-up' : E.info.kind === 'power' ? 'power' : 'e1RM ' + s.e1));
       c.appendChild(r);
     });
     c.appendChild(el('div', 'muted small', 'Tap a set to edit it or mark it as a warm-up.'));
@@ -922,6 +985,57 @@ function viewStats(root, sub) {
   if (!db.sessions.length && sub !== 'body') { card(root, null).appendChild(el('div', 'muted', 'Nothing logged yet. Your progress shows up here after the first session.')); return; }
   ({ overview: statsOverview, lifts: statsLifts, volume: statsVolume, body: statsBody }[sub] || statsOverview)(root);
 }
+function strengthPanel(root, allSeries, allPoints, gaps) {
+  const panel = card(root, 'Strength index', 'strength-panel');
+  const controls = el('div','choice'), s = el('div');
+  const options = ['All sessions', 'Skip Quick Play'].map((label, i) => btn('',label,() => draw(i === 1)));
+  if (db.sessions.some(session => session.quick)) {
+    controls.append(...options); panel.appendChild(controls);
+  }
+  panel.appendChild(s);
+  function draw(skipQuick) {
+    options.forEach((b,i) => b.setAttribute('aria-pressed',String(i === Number(skipQuick))));
+    s.replaceChildren();
+    const log = skipQuick ? { ...db, sessions:db.sessions.filter(session => !session.quick) } : db;
+    const series = skipQuick ? liftSeries(log) : allSeries;
+    const si = skipQuick ? C.strengthIndex(log,series) : allPoints;
+    if (si.length < 2) {
+      s.appendChild(el('p','muted small','Log a lift in three regular sessions to compare it here.'));
+      return;
+    }
+    const lo = skipQuick ? C.layoffs(log) : gaps;
+    const L = si.at(-1), peak = si.reduce((m, x) => x.all > m.all ? x : m, si[0]);
+    const hh = el('div', 'headline'); hh.appendChild(el('span', 'big-num', String(L.all)));
+    hh.appendChild(el('span', 'muted', ' now · peak ' + peak.all + ' on ' + fmtDate(peak.date)));
+    s.appendChild(hh);
+    const pts = k => si.filter(x => x[k] !== null).map(x => ({ date: x.date, y: x[k] }));
+    s.appendChild(lineChart(pts('all').map(p => Object.assign(p, { label: 'all lifts' })), { height: 180, bands: lo, label: 'Strength index over time', dots: false,
+      extra: [{ points: pts('upper'), color: 'var(--accent2)' }, { points: pts('lower'), color: 'var(--warn)' }] }));
+    const lg = el('div', 'legend');
+    [['var(--accent)', 'All lifts ' + L.all], ['var(--accent2)', 'Upper ' + (L.upper === null ? 'n/a' : L.upper)], ['var(--warn)', 'Lower ' + (L.lower === null ? 'n/a' : L.lower)]].forEach(([col, t]) => {
+      const i = el('span', 'lg'); const d = el('i'); d.style.background = col; i.appendChild(d); i.appendChild(document.createTextNode(t)); lg.appendChild(i); });
+    if (lo.length) { const i = el('span', 'lg'); const d = el('i', 'band'); i.appendChild(d); i.appendChild(document.createTextNode('break')); lg.appendChild(i); }
+    s.appendChild(lg);
+    s.appendChild(el('p','muted small','Each lift starts at 100. The index averages the latest estimated max relative to the first for lifts with at least three sessions. Easy sets can lower it.'));
+    const detail = el('details','index-lifts');
+    detail.appendChild(el('summary','','Inside the index · ' + L.n + ' lifts'));
+    detail.appendChild(el('p','muted small','First → latest estimated 1RM (' + unit() + '). Tap a lift for its full history.'));
+    const rows = C.indexLifts(log,series).map(({name,S}) => {
+      const first = S[0].best, latest = S.at(-1).best;
+      return { name, first, latest, pct:round1((latest / first - 1) * 100) };
+    });
+    for (const {name, first, latest, pct} of rows.sort((a,b) => b.pct - a.pct)) {
+      const row = btn('library-row','',() => go('lift:' + name));
+      const label = el('div');
+      label.append(el('b','',name),el('div','muted small',first + ' → ' + latest));
+      row.append(label,el('b',pct > 0 ? 'gain' : 'muted',(pct > 0 ? '+' : '') + pct + '%'));
+      detail.appendChild(row);
+    }
+    s.appendChild(detail);
+  }
+  draw(false);
+}
+
 function statsOverview(root) {
   const series = liftSeries(db), bs = C.blockStart(db), target = (db.profile && db.profile.days_per_week) || 4;
   const weeks = C.weeklyStats(db, 16), lo = C.layoffs(db), si = C.strengthIndex(db, series), prs = C.prFeed(db, series);
@@ -938,22 +1052,11 @@ function statsOverview(root) {
   if (lo.length) c.appendChild(el('div', 'note', lo.length + (lo.length === 1 ? ' break' : ' breaks') + ' of 10+ days so far (' + lo.map(x => x.days + ' days').join(', ') + '). After each one the plan drops loads about 10% and builds back, which is why so many lifts read "rebuilding". Current run: ' +
     db.sessions.filter(s => s.date >= bs).length + ' sessions since ' + fmtDate(bs) + '.'));
 
-  // 2. one line for overall strength
-  if (si.length >= 2) {
-    const s = card(root, 'Strength index'), L = si[si.length - 1], peak = si.reduce((m, x) => x.all > m.all ? x : m, si[0]);
-    const hh = el('div', 'headline'); hh.appendChild(el('span', 'big-num', String(L.all)));
-    hh.appendChild(el('span', 'muted', ' now · peak ' + peak.all + ' on ' + fmtDate(peak.date)));
-    s.appendChild(hh);
-    const pts = k => si.filter(x => x[k] !== null).map(x => ({ date: x.date, y: x[k] }));
-    s.appendChild(lineChart(pts('all').map(p => Object.assign(p, { label: 'all lifts' })), { height: 180, bands: lo, label: 'Strength index over time', dots: false,
-      extra: [{ points: pts('upper'), color: 'var(--accent2)' }, { points: pts('lower'), color: 'var(--warn)' }] }));
-    const lg = el('div', 'legend');
-    [['var(--accent)', 'All lifts ' + L.all], ['var(--accent2)', 'Upper ' + (L.upper === null ? 'n/a' : L.upper)], ['var(--warn)', 'Lower ' + (L.lower === null ? 'n/a' : L.lower)]].forEach(([col, t]) => {
-      const i = el('span', 'lg'); const d = el('i'); d.style.background = col; i.appendChild(d); i.appendChild(document.createTextNode(t)); lg.appendChild(i); });
-    if (lo.length) { const i = el('span', 'lg'); const d = el('i', 'band'); i.appendChild(d); i.appendChild(document.createTextNode('break')); lg.appendChild(i); }
-    s.appendChild(lg);
-    s.appendChild(el('div', 'muted small', 'Every lift with 3+ sessions, scaled so its first session is 100, then averaged. 110 means you are about 10% stronger across the board than when you started each lift.'));
-  }
+  if (si.length >= 2) strengthPanel(root, series, si, lo);
+
+  const training = LiftTraining.snapshot(db);
+  Studio.checkCard(root, training.check);
+  Studio.badges(root, training.badges());
 
   // 3. where each lift stands
   const names = Object.keys(series), sums = {}; names.forEach(n => sums[n] = liftSummary(series[n], today(), { blockStart: bs }));
@@ -1201,10 +1304,15 @@ let liftMetric = 'e1';
 function viewLift(root, name) {
   const series = liftSeries(db), S = series[name];
   root.appendChild(btn('ghost back', '‹ Lifts', () => go('stats:lifts')));
-  if (!S) { card(root, null).textContent = 'No working sets logged for ' + name + ' yet.'; return; }
+  if (!S) {
+    const c = card(root,null); c.appendChild(el('h2','',name)); Studio.guideButton(c,name);
+    c.appendChild(el('p','muted small', exInfo(name,db).kind === 'power' ? 'Power practice is counted separately from strength.' : 'No working sets logged yet.'));
+    return;
+  }
   const info = exInfo(name, db), sum = liftSummary(S, today(), { blockStart: C.blockStart(db) });
   const h = card(root, (info.known ? KIND_LABEL[info.kind] + ' · ' + info.pattern : 'Not in library'));
   h.appendChild(el('h2', '', name));
+  Studio.guideButton(h,name);
   const sl = el('div', 'statusline'); sl.appendChild(statusChip(sum)); sl.appendChild(el('span', 'muted small', STATUS_NOTE[sum.status] || '')); h.appendChild(sl);
   const grid = el('div', 'tiles');
   tile(grid, 'Latest e1RM', sum.last.best + ' ' + unit(), sum.pct === 100 ? 'your best' : sum.pct + '% of your best');
@@ -1312,10 +1420,17 @@ function recoverSessions(backup) {
   if (!confirm('Add ' + additions.length + ' missing workout(s) to this device? Existing entries will stay as they are.' + skipped)) return;
   const next = { ...db, sessions: db.sessions.concat(additions).sort(byDateAsc), dirty:true, changedAt:new Date().toISOString() };
   // Let storage failure abort recovery before changing the running app.
-  localStorage.setItem(KEY, JSON.stringify(next));
+  if (!writeLog(next)) return;
   Object.assign(db, next); scheduleSync(); render(); toast('Recovered ' + additions.length + ' workout(s).' + skipped);
 }
 
+function downloadBackup() {
+  const copy = { ...db, settings: { ...db.settings, token:'', apiKey:'' } };
+  const blob = new Blob([JSON.stringify(copy, null, 1)], { type:'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'liftlog-backup-' + today() + '.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
 function viewSettings(root) {
   const s = db.settings;
   const f = (c, label, key, type, ph) => {
@@ -1343,6 +1458,13 @@ function viewSettings(root) {
     c.appendChild(el('p', 'muted small', 'If the copies differ, download a full backup below before restoring. You can then import any missing workouts.'));
   }
 
+  const preferences = card(root,'Training');
+  Studio.frequency(preferences);
+  const autoMix = el('input'); autoMix.type = 'checkbox'; autoMix.checked = db.settings.mix !== false;
+  autoMix.onchange = () => { db.settings.mix = autoMix.checked; save(); };
+  const mixLabel = el('label','toggle');
+  mixLabel.append(autoMix,el('span','','Vary my regular program'));
+  preferences.append(mixLabel,el('p','muted small','Rotate accessories and alternate the Lower B lead. Pasted coach plans only change when you choose a mix.'));
   const tm = card(root, 'Rest timer');
   const tog = (label, key, note, after) => {
     const w = el('label', 'toggle'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!s[key];
@@ -1380,10 +1502,7 @@ function viewSettings(root) {
 
   const d = card(root, 'Data');
   d.appendChild(btn('', 'Copy digest (what the coach sees)', () => { navigator.clipboard.writeText(JSON.stringify(buildDigest(db))); toast('Digest copied'); }));
-  d.appendChild(btn('', 'Download full backup', () => {
-    const blob = new Blob([JSON.stringify(Object.assign({}, db, { settings: Object.assign({}, db.settings, { token: '', apiKey: '' }) }), null, 1)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'liftlog-backup-' + today() + '.json'; a.click();
-  }));
+  d.appendChild(btn('', 'Download full backup', downloadBackup));
   const file = el('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
   file.onchange = async () => {
     try { if (file.files[0]) recoverSessions(JSON.parse(await file.files[0].text())); }
@@ -1403,7 +1522,7 @@ function viewSettings(root) {
     }));
   }
   d.appendChild(btn('ghost', 'Reset local data', () => {
-    if (confirm('Erase local data on this phone? Synced data in GitHub is kept.')) { localStorage.removeItem(KEY); localStorage.removeItem(KEY_V1); db = load(); render(); }
+    if (confirm('Erase local data on this phone? Synced data in GitHub is kept.') && localCurrent()) { localStorage.removeItem(KEY); localStorage.removeItem(KEY_V1); db = load(); render(); }
   }));
   d.appendChild(el('div', 'muted tiny-note', 'Data format v' + db.v + (db.migrated && db.migrated.from1 ? ' · upgraded from v1 on ' + new Date(db.migrated.from1).toLocaleDateString() : '')));
 
@@ -1438,6 +1557,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
       document.querySelectorAll('.tab').forEach(t => t.disabled = true);
       return;
     }
+    window.addEventListener('storage', event => {
+      if (event.key === KEY || event.key === null) localCurrent();
+    });
     $('#syncdot').onclick = () => GH.ok() && !db.lastSyncError ? syncNow() : go('settings');
     if (!db.program) {
       fetch('data/program.json').then(r => r.ok ? r.json() : null).then(j => { if (j && !db.program) { db.program = j; save(); render(); } }).catch(() => {});
@@ -1459,6 +1581,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') { remember(); if (db.dirty && GH.ok()) syncNow(true); return; }
       // Coming back: only redraw if something actually changed, so nothing typed or dialled in is lost.
+      if (!localCurrent()) return;
       const had = !!db.active; autoFinishStale();
       if (db.active) wake(true);
       if (had !== !!db.active || renderedDay !== today()) { render(); renderedDay = today(); }

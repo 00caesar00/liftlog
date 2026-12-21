@@ -1,11 +1,13 @@
 /* The shell is versioned as a unit. Bump VERSION whenever shell files change. */
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SCOPE = self.registration.scope;
 const PREFIX = 'liftlog-shell:' + encodeURIComponent(SCOPE) + ':';
 const CACHE = PREFIX + VERSION;
+const DEMOS = CACHE + ':demos';
 const FILES = [
   'index.html', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.png',
-  'insights.js', 'quick.js', 'momentum.css', 'momentum.js'
+  'insights.js', 'quick.js', 'momentum.css', 'momentum.js',
+  'form-cues.js', 'training.js', 'studio.js'
 ];
 const ASSETS = new Map(FILES.map(file => [new URL(file, SCOPE).href, file]));
 const INDEX = new URL('index.html', SCOPE).href;
@@ -44,7 +46,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
-      if (key.startsWith(PREFIX) && key !== CACHE) await caches.delete(key);
+      if (key.startsWith(PREFIX) && key !== CACHE && key !== DEMOS) await caches.delete(key);
       // The previous worker used a global name. Remove it only when every
       // entry belongs to this app's scope.
       if (/^liftlog-v\d+$/.test(key)) {
@@ -61,6 +63,27 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || request.headers.has('range')) return;
   const url = new URL(request.url);
   if (url.origin !== new URL(SCOPE).origin) return;
+  const demoBase = new URL('demos/', SCOPE).href;
+  if (!url.search && !url.hash && url.href.startsWith(demoBase) &&
+      /^[a-z0-9]+(?:-[a-z0-9]+)*\.mp4$/.test(url.href.slice(demoBase.length))) {
+    event.respondWith((async () => {
+      let cache;
+      try {
+        cache = await caches.open(DEMOS);
+        const cached = await cache.match(url.href);
+        if (cached) return cached;
+      } catch (_) {}
+      const response = await fetch(request);
+      const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (response.status === 200 && response.type === 'basic' && !response.redirected &&
+          response.url === url.href && type === 'video/mp4' && !response.headers.has('content-range')) {
+        // Storage failures should never prevent playback.
+        try { if (cache) await cache.put(url.href, response.clone()); } catch (_) {}
+      }
+      return response;
+    })());
+    return;
+  }
   // Only app entry navigations may ignore query strings. Other requests
   // must match a shell URL exactly, including the absence of a query.
   const isEntry = request.mode === 'navigate' &&

@@ -53,6 +53,7 @@ assert.equal(Q.nextProgram({ program, sessions: [{ date: '2025-12-02', day: 'An 
 const db = { program, sessions: [
   { date: '2025-12-02', day: lowerA.day },
   { date: '2025-12-06', day: lowerB.day, quick: true },
+  { date: '2025-12-07', day: lowerB.day, checkIn: true },
   { date: '2025-12-05', day: 'An extra session' },
   { date: '2025-12-01', day: upperA.day }
 ] };

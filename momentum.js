@@ -100,6 +100,7 @@ const Momentum = (() => {
           const desc = el('div');
           desc.append(el('strong','',canon(e.name,db)), el('div','muted small', '2 × 8–12  ·  ' + e.rest + ' sec rest'));
           row.append(el('span','',String(i+1).padStart(2,'0')),desc);
+          Studio.guideButton(row,e.name,showQuick,true);
           moves.appendChild(row);
         });
         sh.append(moves, el('p', 'muted small', 'Choose a light weight. You can swap any move or finish early. Your regular plan stays saved.'),
@@ -110,36 +111,26 @@ const Momentum = (() => {
     });
   }
 
-  function program(root, plan) {
-    if (!plan) return;
-    const c = card(root, null, 'program');
-    const h = el('div','edge');
-    h.append(el('div','eyebrow','Up next'),el('span','muted small', count(plan.ex.length,'exercise')));
-    c.append(h, el('h2','', plan.day), el('div','muted small',plan.focus || 'From your program'));
-    const d = el('details','moves');
-    d.appendChild(el('summary', '', 'View exercises'));
-    for (const e of plan.ex) {
-      const row = el('div', 'exrow');
-      row.append(el('strong','small',e.name),el('span','right muted small',showTarget(e.target,e.rest)));
-      d.appendChild(row);
-    }
-    c.append(d, arrow('Start ' + plan.day, () => startSession(plan)));
-  }
-
   function recap(session) {
     const stats = LiftInsights.summary(db, 7, session.date);
     const returned = stats.comeback.lastReturn === session.date;
     const prs = C.prFeed(db).filter(p => p.sid === session.id);
     const sets = session.ex.reduce((n,e) => n + readEntry(db,session,e).work.length,0);
+    const jumps = session.ex.reduce((n,e) => n + C.jumpReps(readEntry(db,session,e)),0);
     openSheet(sh => {
       const title = returned && !db.sessions.some(s => s.id !== session.id && s.date === session.date)
         ? 'Welcome back.' : session.quick ? 'You showed up.' : 'Session saved.';
       sh.append(el('div','eyebrow',session.day),el('h2','',title),
-        el('p','muted',count(sets, 'working set') + ' · ' + number(sessionVolume(session,db)) + ' ' + unit() + ' lifted'),
+        el('p','muted',[sets ? count(sets, 'working set') + ' · ' + number(sessionVolume(session,db)) + ' ' + unit() + ' lifted' : '', jumps ? count(jumps, 'jump') : ''].filter(Boolean).join(' · ')),
         el('p','',count(stats.current.trainingDays, 'training day') + ' in the past week.'));
       if (returned) sh.appendChild(el('div','session-mode','That’s comeback number ' + stats.comeback.count + ' after a break of 10 days or more.'));
       if (prs.length) sh.appendChild(el('div','note', 'New estimated max · ' + prs.map(p => p.name + ' ' + p.e1 + ' ' + unit()).join(', ')));
-      if (session.quick) {
+      if (session.checkIn) {
+        const record = Studio.check().history.find(r => r.sid === session.id);
+        if (record) Studio.result(sh,record);
+        else sh.appendChild(el('p','muted small','No scored sets. Your next check-in is still available.'));
+      }
+      if (session.quick || session.checkIn || !sets) {
         const next = db.plan || LiftQuick.nextProgram(db);
         if (next) sh.appendChild(el('p','muted small',next.day + ' is still up next.'));
       }
@@ -200,6 +191,11 @@ const Momentum = (() => {
         metrics.appendChild(box);
       }
       panel.appendChild(metrics);
+      if (c.jumps || prev.jumps) {
+        const jumps = el('div','jump-total');
+        jumps.append(el('b','',count(c.jumps,'jump')),el('span','muted small',prev.jumps + ' in the previous period'));
+        panel.appendChild(jumps);
+      }
       if (s.movers.length) {
         const list = el('div','comparables');
         list.append(el('h3','','Lift changes'),el('p','small muted','Best estimated 1-rep max in each period · ' + unit()));
@@ -225,5 +221,5 @@ const Momentum = (() => {
     draw();
   }
 
-  return { week, quickCard, showQuick, program, recap, overview };
+  return { week, quickCard, showQuick, recap, overview };
 })();

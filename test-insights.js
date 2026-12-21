@@ -10,7 +10,7 @@ const ref = '2024-03-12';
 const session = (date, ex = [], details = {}) => ({ date, ex, ...details });
 const lift = (name, ...sets) => ({ name, sets });
 const work = (w, r = 6) => ({ w, r, t: 'n' });
-const empty = { sessions: 0, trainingDays: 0, sets: 0, volume: 0, prs: 0, quick: 0, minutes: 0 };
+const empty = { sessions: 0, trainingDays: 0, sets: 0, volume: 0, prs: 0, quick: 0, minutes: 0, jumps: 0 };
 
 const blank = summary({}, 7, ref);
 assert.deepEqual(blank.current, empty);
@@ -61,10 +61,10 @@ const before = JSON.stringify(db);
 const result = summary(db, 7, ref);
 assert.equal(JSON.stringify(db), before);
 assert.deepEqual(result.current, {
-  sessions: 3, trainingDays: 2, sets: 6.5, volume: 2670, prs: 2, quick: 1, minutes: 37
+  sessions: 3, trainingDays: 2, sets: 6.5, volume: 2670, prs: 2, quick: 1, minutes: 37, jumps: 0
 });
 assert.deepEqual(result.previous, {
-  sessions: 2, trainingDays: 2, sets: 5, volume: 2400, prs: 1, quick: 0, minutes: 11
+  sessions: 2, trainingDays: 2, sets: 5, volume: 2400, prs: 1, quick: 0, minutes: 11, jumps: 0
 });
 assert.deepEqual(result.calendar[0], { date: '2024-03-06', sessions: 2, sets: 6.5 });
 assert.deepEqual(result.calendar.at(-1), { date: ref, sessions: 1, sets: 0 });
@@ -103,6 +103,24 @@ const returns = summary({ sessions: [
   session('2024-01-30'), session('2024-02-09'), session('2024-03-13')
 ] }, 28, ref);
 assert.deepEqual(returns.comeback, { count: 2, longestGap: 20, lastReturn: '2024-02-09' });
+
+const power = summary({
+  bodyweight: [{ date: '2024-03-05', w: 150 }],
+  aliases: { 'Box Jumps': 'Box Jump' },
+  sessions: [
+    session('2024-03-05', [lift('Box Jump', work(0, 4)), lift('Medicine Ball Slam', work(10, 15))]),
+    session('2024-03-06', [
+      lift('Box Jumps', work(10, 8), { w: 0, r: 5, t: 'w' }, work(0, 0), work(0, -4)),
+      lift('Broad Jump', work(0, 3)), lift('Medicine Ball Slam', work(15, 20))
+    ]),
+    session('2024-03-08', [lift('Leg Press', work(100))], { checkIn: true }),
+    session('2024-03-13', [lift('Broad Jump', work(0, 50))])
+  ]
+}, 7, ref);
+assert.deepEqual(power.current, { ...empty, sessions: 2, trainingDays: 2, jumps: 11, sets: 1, volume: 600 });
+assert.deepEqual(power.previous, { ...empty, sessions: 1, trainingDays: 1, jumps: 4 });
+assert.deepEqual(power.calendar[0], { date: '2024-03-06', sessions: 1, sets: 0 });
+assert.deepEqual(power.movers, []);
 
 const browser = vm.createContext({ window: { LiftCore: C } });
 vm.runInContext(readFileSync(require.resolve('./insights.js'), 'utf8'), browser);

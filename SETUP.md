@@ -10,16 +10,22 @@ that is phone-only. If you truly have no computer, see the fallback at the botto
 1. Finish any active workout. Save a **Settings → Data → Download full backup** copy from
    each phone. Sync your current installation before upgrading if your copies agree.
 2. Deploy the application files together, including `quick.js`, `insights.js`,
-   `momentum.js`, `momentum.css` and `sw.js`. Leave the entire `data/` folder intact.
-   The app continues to read the current v2 files. Quick Play adds an optional
-   `quick` flag on new short workouts.
-3. Open the app online, close all open LiftLog windows and reopen. Look for Quick Play
-   on Today. Check History on each device before starting another workout.
+   `momentum.js`, `momentum.css`, `training.js`, `form-cues.js`, `studio.js`, `sw.js`
+   and the entire `demos/` directory. Leave the entire `data/` folder intact.
+   The current v2 layout stays in use. Optional flags identify new quick workouts
+   (`quick`) and check-ins (`checkIn`). Training preferences stay on each device.
+3. Open the app online, close all open LiftLog windows and reopen. Look for Form library
+   on Today. Open any demos you want available offline. Check History on each device before starting another workout.
 4. If sync reports different copies, download a fresh backup and check the remote log.
    **Restore from GitHub** loads one version of the remote log. **Import missing workouts**
    adds completed sessions from your backup whose IDs are missing. You can also use
    **Recover missing workouts from last restore**. Different edits to an existing ID
    need your review. Keep both backups until you've checked everything.
+
+If you see **Saving paused**, another window may have updated the log or device storage
+may be full. Download this window's copy before reloading. Keep any active workout in
+the backup until you have checked the most recent copy. Import recovers completed
+sessions only. A full backup excludes the GitHub token and coach API key.
 
 ## 1. Create the repo
 
@@ -42,6 +48,8 @@ core.js                    data logic (catalog, digest, migrations)
 app.js                     UI and sync
 quick.js  insights.js       short workouts and analytics
 momentum.js  momentum.css   Today, recap and Progress
+training.js  studio.js      varied sessions, check-ins and form guidance
+form-cues.js  demos/        written cues and video clips
 sw.js                      offline cache
 manifest.webmanifest       makes it installable
 icon.png

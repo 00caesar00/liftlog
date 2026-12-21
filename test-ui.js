@@ -86,7 +86,7 @@ w.localStorage.setItem('liftlog.db.v1', JSON.stringify({
   profile: logV1.profile, program: logV1.program, sessions: logV1.sessions, active: null, plan: null,
   bodyweight: [], coachNotes: logV1.coachNotes, dirty: false, lastSync: '2026-08-27T21:52:18Z'
 }));
-for (const f of ['core.js', 'quick.js', 'insights.js', 'momentum.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
+for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
 w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
 
 let pass = 0, fail = 0;
@@ -330,6 +330,69 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   click($$('.day-detail button')[0]);
   ok('opens session from calendar', w.eval('route.startsWith("session:")'));
 
+  console.log('\nForm guidance, power practice and repeatable check-ins');
+  w.eval('db.settings.checkEvery = 4; go("today")');
+  const beforeJumps = w.eval('Studio.check().since');
+  ok('guidance loads only on demand', !$$('video').length);
+  click(byText('.launches button','Form library'));
+  const query = $$('.sheet input')[0];
+  query.value = 'box jump'; query.dispatchEvent(new w.Event('input'));
+  ok('filtered library matches one movement', $$('.library-row').length === 1);
+  click($$('.library-row')[0]); await tick();
+  ok('missing clip still provides the correct offline cues', $$('.cue-step').length === 3 &&
+    !!byText('.cue-step','Step down') && !!byText('.film-tools','unavailable'));
+  click(byText('.sheet button','Back'));
+  ok('back retains the search', $$('.sheet input')[0].value === 'box jump');
+  click(byText('.sheet button','Close'));
+  click(byText('.launches button','Box jumps'));
+  click(byText('.sheet button','Start jumps only'));
+  ok('jump input has no weight or RIR', $$('.sval').length === 1 && $$('.sval')[0].value === '3');
+  click($$('.guide-btn')[0]);
+  ok('active exercise opens its own demo', !!byText('.sheet h2','Box Jump'));
+  click(byText('.sheet button','Close'));
+  click(byText('.power-entry button','Log jumps'));
+  click(byText('button','Finish session'));
+  ok('jump practice recap counts reps separately', !!byText('.sheet','3 jumps') && !byText('.sheet','lifted'));
+  ok('power practice preserves plan, rotation and check-in countdown', coachPlan === w.eval('JSON.stringify(db.plan)') &&
+    nextDay === w.eval('fallbackPlan().day') && beforeJumps === w.eval('Studio.check().since'));
+  click(byText('.sheet button','Done'));
+  w.eval('db.plan.ex.push({ name:"Lateral Raise", target:"3x10-12 @2RIR" }); render()');
+  const extendedPlan = w.eval('JSON.stringify(db.plan)');
+  click(byText('button','Mix it up'));
+  const mixBefore = $$('.sheet .move').at(-1).textContent;
+  click(byText('.sheet button','Shuffle again'));
+  ok('a shuffle varies the accessory', mixBefore !== $$('.sheet .move').at(-1).textContent);
+  click(byText('.sheet button','Show original'));
+  ok('original preview is unchanged', !$$('.sheet .change-note').length && extendedPlan === w.eval('JSON.stringify(db.plan)'));
+  click(byText('.sheet button','Close'));
+  click($$('.check-card .action')[0]);
+  click(byText('.sheet button','Start check-in'));
+  ok('check-in starts with blank load, five reps and two in reserve', $$('.sval').slice(0,3).map(x => x.value).join('|') === '|5|2');
+  function checkSet(value) {
+    const input = $$('.sval')[0]; input.value = String(value); input.dispatchEvent(new w.Event('change'));
+    click($$('.logbtn')[0]);
+  }
+  click($$('.warmbtn')[0]); checkSet(10);
+  ok('warm-up does not finish a check-in lift or propose its load', $$('.sval')[0].value === '' && !$$('.card.done').length);
+  checkSet(15); checkSet(25);
+  click(byText('button','Finish session'));
+  ok('check-in recap only scores working sets', $$('.sheet .result-line').length === 2 && !!byText('.result-line','17.5') && !!byText('.result-line','29.2'));
+  ok('two results reset reminder without consuming program or coach plan', w.eval('Studio.check().since') === 0 &&
+    !$$('.check-card').length && nextDay === w.eval('fallbackPlan().day') && extendedPlan === w.eval('JSON.stringify(db.plan)'));
+  click(byText('.sheet button','See progress'));
+  ok('badges and results appear in Progress', !!byText('.medal','Jump practice') && !!byText('.medal','Strength check-in') && $$('.check-card .result-line').length === 2);
+  // The quick session above shares a date with a later check-in. Give this one its own date.
+  w.eval('db.sessions.push({id:"extra-quick",quick:true,day:"Easy",date:"2026-11-14",ex:[{name:"Leg Press",sets:[{w:30,r:8,t:"n"}]}]});render()');
+  const chartLine = () => $$('.strength-panel polyline').at(-1).getAttribute('points');
+  const allPoints = chartLine();
+  click(byText('.strength-panel button','Skip Quick Play'));
+  ok('strength filter recalculates the chart and keeps the log', allPoints !== chartLine() && w.eval('db.sessions.some(s => s.quick)'));
+  click(byText('.strength-panel button','All sessions'));
+  ok('strength chart restores all sessions and explains its lifts', allPoints === chartLine() &&
+    $$('.index-lifts button').length === w.eval('C.strengthIndex(db).at(-1).n'));
+  const freq = $$('.frequency select')[0]; freq.value = '0'; freq.dispatchEvent(new w.Event('change'));
+  ok('on-demand mode retains manual check-ins', !!byText('.check-card','On demand') && !!$$('.check-card .action')[0]);
+
   console.log('\nreload mid-session (iOS dropping the app)');
   w.eval(`db.active = { id:'s10', date: LiftCore.today(), day:'Upper A', start:new Date().toISOString(), notes:'', ex:[{ name:'Lat Pulldown', target:'3x10-12 @1RIR 120lb rest 120', sets:[] }] }; save(true); go('today');`);
   vals = $$('.sval'); vals[0].value = '115'; vals[0].dispatchEvent(new w.Event('input'));
@@ -338,7 +401,7 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   w2.fetch = fakeFetch; w2.scrollTo = () => {}; Object.defineProperty(w2, 'crypto', { value: nodeCrypto.webcrypto }); w2.TextEncoder = TextEncoder; w2.TextDecoder = TextDecoder;
   Object.keys(store).forEach(k => w2.localStorage.setItem(k, store[k]));
   w2.eval('var u = JSON.parse(localStorage.getItem("liftlog.ui")); u.rest = { end: Date.now() + 90000, total: 120, sub: "Next: Lat Pulldown, set 1 of 3" }; localStorage.setItem("liftlog.ui", JSON.stringify(u));');
-  for (const f of ['core.js', 'quick.js', 'insights.js', 'momentum.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
+  for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
   w2.document.dispatchEvent(new w2.Event('DOMContentLoaded'));
   ok('half-entered weight is back after a reload', w2.document.querySelector('.sval').value === '115');
   ok('rest timer still running after a reload', w2.document.querySelector('#rest').classList.contains('show') && /^1:(2|3)\d$/.test(w2.document.querySelector('#restTime').textContent));

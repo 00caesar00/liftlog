@@ -6,7 +6,7 @@ const C = typeof module !== 'undefined' && module.exports ? require('./core.js')
 const DAY = 86400000;
 const list = value => Array.isArray(value) ? value : [];
 const isoDay = day => new Date(day * DAY).toISOString().slice(0, 10);
-const totals = () => ({ sessions: 0, trainingDays: 0, sets: 0, volume: 0, prs: 0, quick: 0, minutes: 0 });
+const totals = () => ({ sessions: 0, trainingDays: 0, sets: 0, volume: 0, prs: 0, quick: 0, minutes: 0, jumps: 0 });
 
 function dayNumber(date) {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
@@ -59,6 +59,10 @@ function summary(db, days = 28, ref = C.today()) {
       const logged = list(exercise.sets).filter(set => set && Number.isFinite(set.r) && set.r > 0);
       if (!logged.length) continue;
       const entry = C.readEntry(data, session, { ...exercise, sets: logged });
+      if (entry.info.kind === 'power') {
+        if (period) period.jumps += C.jumpReps(entry);
+        continue;
+      }
       sets += entry.work.length / (entry.info.perSide ? 2 : 1);
       const usesBodyweight = entry.info.load === 'bw' || entry.info.load === 'assisted';
       if (usesBodyweight && !(C.bodyweightOn(data, session.date) > 0)) continue;

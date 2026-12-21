@@ -107,6 +107,23 @@ function phone(g, db, legacy = false) {
   const one = session('one'), two = session('two', '2026-01-02');
   const base = database([one]);
   const g = remote(C.repoFiles(base));
+  // A second tab has already finished a workout. A stale tab must not save,
+  // merge a backup into the stale log, restore over it or publish it remotely.
+  const secondTab = phone(g,base);
+  const newerText = JSON.stringify(database([one,two]));
+  secondTab.storage.set('liftlog.db',newerText);
+  assert.equal(secondTab.eval('db.coachNotes="stale"; save(true)'),false);
+  assert.equal(secondTab.eval('paused'),true);
+  assert.equal(await secondTab.eval('syncNow(true)'),false);
+  assert.equal(await secondTab.eval('restoreFromGitHub()'),false);
+  secondTab.eval('recoverSessions({sessions:[{id:"other",date:"2026-01-03",ex:[]}]})');
+  assert.equal(secondTab.storage.get('liftlog.db'),newerText);
+  assert.equal(g.patches,0);
+  const outOfSpace = phone(g,base);
+  assert.equal(outOfSpace.eval('localStorage.setItem=()=>{throw Error("quota")}; save(true)'),false);
+  assert.equal(outOfSpace.eval('paused'),true);
+  assert.equal(outOfSpace.storage.get('liftlog.db'),JSON.stringify(base));
+
   const current = phone(g, base);
   const stale = phone(g, base);
   assert.equal(await stale.eval('syncNow(true)'), true);
