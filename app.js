@@ -9,6 +9,7 @@ const { MUSCLES, MUSCLE_LABEL, KIND_LABEL, LOAD_NOTE, e1rm, parseTarget, canon, 
    v2 lives under a new key. The v1 key is left untouched as a local safety copy.       */
 const KEY = 'liftlog.db';
 const KEY_V1 = 'liftlog.db.v1';
+let unreadable = false;
 let db = load();
 /* UI state that has to survive a lock/unlock, or iOS quietly reloading the app: half-entered sets,
    the rest timer, collapsed cards, where you were. Stays on the phone, never synced. */
@@ -17,14 +18,29 @@ const UI_BLANK = () => ({ drafts: {}, rest: null, open: {}, where: null });
 let uiState = loadUi();
 function loadUi() { try { return Object.assign(UI_BLANK(), JSON.parse(localStorage.getItem(KEY_UI) || '{}')); } catch (e) { return UI_BLANK(); } }
 function saveUi() { try { localStorage.setItem(KEY_UI, JSON.stringify(uiState)); } catch (e) {} }
+function validSession(s) {
+  return !!s && typeof s.id === 'string' && !!s.id && /^\d{4}-\d{2}-\d{2}$/.test(s.date) &&
+    addDays(s.date, 0) === s.date && Array.isArray(s.ex) &&
+    s.ex.every(e => e && typeof e.name === 'string' && e.name.trim() && Array.isArray(e.sets) &&
+      e.sets.every(set => set && Number.isFinite(set.r) && Number.isFinite(set.w)));
+}
+function checkedLog(data) {
+  if (!data || data.v > C.SCHEMA || !Array.isArray(data.sessions) || !data.sessions.every(validSession) ||
+      (data.active && !validSession(data.active)) || new Set(data.sessions.map(s => s.id)).size !== data.sessions.length)
+    throw new Error('Unreadable or unsupported workout log. The original copy was kept.');
+  return C.migrate(data);
+}
 function load() {
   try {
-    const raw = localStorage.getItem(KEY) || localStorage.getItem(KEY_V1);
-    if (!raw) return C.migrate(C.DEFAULT_DB);
-    return C.migrate(JSON.parse(raw));
-  } catch (e) { console.error(e); return C.migrate(C.DEFAULT_DB); }
+    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(KEY_V1);
+    return raw === null ? C.migrate(C.DEFAULT_DB) : checkedLog(JSON.parse(raw));
+  } catch (e) {
+    // Never replace an unreadable phone log with startup defaults.
+    unreadable = true; console.error(e); return C.migrate(C.DEFAULT_DB);
+  }
 }
 function save(markDirty) {
+  if (unreadable) return;
   if (markDirty) { db.dirty = true; db.changedAt = new Date().toISOString(); }
   try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('Could not save locally: ' + e.message); }
   paintSyncBadge();
@@ -32,13 +48,36 @@ function save(markDirty) {
 }
 
 /* ---------------- GitHub sync (Git Data API: one atomic commit per sync) ---------------- */
+const RESTORE_BACKUP_KEY = 'liftlog.restoreBackup';
+const SYNC_FIELDS = ['sessions', 'profile', 'program', 'coachNotes', 'bodyweight', 'scans', 'aliases', 'exercises', 'plan', 'active'];
+function syncData(source) {
+  const state = Object.fromEntries(SYNC_FIELDS.map(key => [key, source[key]]));
+  state.sessions = (source.sessions || []).slice().sort((a, b) =>
+    String(a.id || a.date).localeCompare(String(b.id || b.date)));
+  return stableJSON(state);
+}
+function stableJSON(value) {
+  return JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]])) : item);
+}
+const openingDB = db;
+const openingSyncData = syncData(db);
+function syncTarget(settings) {
+  return [String(settings.owner || '').toLowerCase(), String(settings.repo || '').toLowerCase(), settings.branch || 'main'].join('/');
+}
+const openingSyncTarget = syncTarget(db.settings);
+function journalRevision(files) {
+  return stableJSON(Object.fromEntries(Object.entries(files).filter(([path]) =>
+    path === 'data/meta.json' || path === 'data/log.json' || path === 'data/backup/log-v1.json' ||
+    /^data\/sessions\/\d{4}\.json$/.test(path))));
+}
 const GH = {
   ok() { const s = db.settings; return !!(s.owner && s.repo && s.token); },
-  base() { const s = db.settings; return `https://api.github.com/repos/${s.owner}/${s.repo}`; },
-  async req(method, path, body, accept) {
-    const res = await fetch(this.base() + path, {
+  base(s = db.settings) { return `https://api.github.com/repos/${s.owner}/${s.repo}`; },
+  async req(method, path, body, accept, settings = db.settings) {
+    const res = await fetch(this.base(settings) + path, {
       method,
-      headers: { Authorization: 'Bearer ' + db.settings.token, Accept: accept || 'application/vnd.github+json',
+      headers: { Authorization: 'Bearer ' + settings.token, Accept: accept || 'application/vnd.github+json',
                  ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
@@ -46,32 +85,41 @@ const GH = {
     if (!res.ok) { const e = new Error(method + ' ' + path + ': HTTP ' + res.status + ' ' + (await res.text()).slice(0, 160)); e.status = res.status; throw e; }
     return accept && accept.includes('raw') ? res.text() : res.json();
   },
-  async raw(path) {           // raw media type: no 1 MB limit
-    return this.req('GET', '/contents/' + path + '?ref=' + encodeURIComponent(db.settings.branch || 'main'), null, 'application/vnd.github.raw+json');
+  async raw(path, settings = db.settings, ref = settings.branch || 'main') {
+    return this.req('GET', '/contents/' + path + '?ref=' + encodeURIComponent(ref), null, 'application/vnd.github.raw+json', settings);
   },
-  /* files: {path: text}. Unchanged files are skipped by comparing git blob hashes. */
-  async commit(files, message, extraEntries) {
-    const br = db.settings.branch || 'main';
-    const ref = await this.req('GET', '/git/ref/heads/' + br);
+  async snapshot(settings) {
+    const br = (settings.branch || 'main').split('/').map(encodeURIComponent).join('/');
+    const ref = await this.req('GET', '/git/ref/heads/' + br, null, null, settings);
     if (!ref) throw new Error('branch ' + br + ' not found');
     const head = ref.object.sha;
-    const commit = await this.req('GET', '/git/commits/' + head);
-    const tree = await this.req('GET', '/git/trees/' + commit.tree.sha + '?recursive=1');
-    const existing = {}; (tree.tree || []).forEach(t => existing[t.path] = t.sha);
-    // never let an empty phone overwrite a repo that has history
-    if (!(db.sessions || []).length && Object.keys(existing).some(p => p.startsWith('data/sessions/') || p === 'data/log.json'))
-      throw new Error('this phone has no sessions but GitHub does. Tap Restore from GitHub first');
+    const commit = await this.req('GET', '/git/commits/' + head, null, null, settings);
+    if (!commit) throw new Error('GitHub commit is missing');
+    const tree = await this.req('GET', '/git/trees/' + commit.tree.sha + '?recursive=1', null, null, settings);
+    if (!tree || tree.truncated || !Array.isArray(tree.tree)) throw new Error('Could not read the complete GitHub tree');
+    const existing = Object.fromEntries(tree.tree.map(t => [t.path, t.sha]));
+    return { br, head, tree: commit.tree.sha, existing };
+  },
+  /* files: {path: text}. Unchanged files are skipped by comparing git blob hashes. */
+  async commit(files, message, extraEntries, settings = { ...db.settings }, snapshot = null) {
+    const { br, head, tree, existing } = snapshot || await this.snapshot(settings);
     const entries = [];
+    const next = { ...existing };
     for (const p of Object.keys(files)) {
       const sha = await C.gitBlobSha(files[p]);
+      next[p] = sha;
       if (existing[p] !== sha) entries.push({ path: p, mode: '100644', type: 'blob', content: files[p] });
     }
-    (extraEntries ? extraEntries(existing) : []).forEach(e => entries.push(e));
-    if (!entries.length) return { changed: 0 };
-    const nt = await this.req('POST', '/git/trees', { base_tree: commit.tree.sha, tree: entries });
-    const nc = await this.req('POST', '/git/commits', { message, tree: nt.sha, parents: [head] });
-    await this.req('PATCH', '/git/refs/heads/' + br, { sha: nc.sha, force: false });
-    return { changed: entries.length };
+    (extraEntries ? extraEntries(existing) : []).forEach(e => {
+      entries.push(e);
+      if (e.sha === null) delete next[e.path]; else next[e.path] = e.sha;
+    });
+    if (entries.length) {
+      const nt = await this.req('POST', '/git/trees', { base_tree: tree, tree: entries }, null, settings);
+      const nc = await this.req('POST', '/git/commits', { message, tree: nt.sha, parents: [head] }, null, settings);
+      await this.req('PATCH', '/git/refs/heads/' + br, { sha: nc.sha, force: false }, null, settings);
+    }
+    return { changed: entries.length, revision: journalRevision(next) };
   }
 };
 /* One-time move of the v1 file: data/log.json -> data/backup/log-v1.json (same blob, no upload). */
@@ -83,28 +131,98 @@ function v1BackupEntries(existing) {
   }
   return out;
 }
-let syncing = null, syncTimer = null, lastSyncAt = 0;
+async function readRemote(settings, { head, existing }) {
+  async function read(path) {
+    const text = await GH.raw(path, settings, head);
+    if (text === null) throw new Error(path + ' is missing');
+    return JSON.parse(text);
+  }
+  if (existing['data/meta.json']) {
+    const meta = await read('data/meta.json');
+    if (!meta || !Array.isArray(meta.years) || !meta.years.every(y => /^\d{4}$/.test(y)) ||
+        new Set(meta.years.map(String)).size !== meta.years.length) throw new Error('GitHub has an invalid year manifest');
+    const years = await Promise.all(meta.years.map(async y => {
+      const year = await read('data/sessions/' + y + '.json');
+      if (!year || !Array.isArray(year.sessions) || year.sessions.some(s => !s || typeof s.date !== 'string' || s.date.slice(0, 4) !== String(y)))
+        throw new Error('GitHub has an invalid session file for ' + y);
+      return year;
+    }));
+    return checkedLog(C.fromRepoFiles(meta, years));
+  }
+  if (Object.keys(existing).some(p => /^data\/sessions\/\d{4}\.json$/.test(p)))
+    throw new Error('Found workout files without a year manifest. Restore paused.');
+  const path = ['data/log.json', 'data/backup/log-v1.json'].find(p => existing[p]);
+  if (!path) return null;
+  const legacy = await read(path);
+  if (!legacy || !Array.isArray(legacy.sessions) || legacy.sessions.some(s => !s || typeof s.date !== 'string'))
+    throw new Error('GitHub has an invalid legacy log');
+  return checkedLog(legacy);
+}
+function syncConflict() {
+  return new Error('GitHub has different LiftLog data. Back up this phone before restoring.');
+}
+async function checkBaseline(source, settings, snapshot, state, revision) {
+  const baseline = source.syncBaseline;
+  if (baseline && baseline.target === syncTarget(settings)) {
+    if (baseline.revision !== revision) throw syncConflict();
+    return;
+  }
+  if (revision === '{}') return;
+  const remote = await readRemote(settings, snapshot);
+  if (!remote) throw syncConflict();
+  const remoteState = syncData(remote);
+  if (remoteState === state ||
+      (source === openingDB && syncTarget(settings) === openingSyncTarget && remoteState === openingSyncData)) return;
+  // A matching retained v1 copy establishes the starting point for a migrated phone with newer edits.
+  if (!snapshot.existing['data/meta.json'] && source.migrated && source.migrated.from1) {
+    const text = localStorage.getItem(KEY_V1);
+    if (text && syncData(C.migrate(JSON.parse(text))) === remoteState) return;
+  }
+  throw syncConflict();
+}
+let syncing = null, restoring = false, syncTimer = null, lastSyncAt = 0;
 async function syncNow(silent, reason) {
   if (!GH.ok()) { if (!silent) toast('Add your GitHub details in Settings first'); return false; }
+  if (restoring || unreadable) return false;
   // a sync already in flight was built from older data: let it land, then send what changed since
-  if (syncing) return syncing.then(() => db.dirty ? syncNow(silent, reason) : true);
+  if (syncing) return syncing.then(ok => ok && db.dirty ? syncNow(silent, reason) : ok);
   setSyncState('syncing');
   syncing = (async () => {
-    const stamp = db.changedAt;
+    const source = db, settings = { ...source.settings }, stamp = source.changedAt;
     try {
-      const files = C.repoFiles(db);
-      files['data/index.json'] = JSON.stringify(buildDigest(db));
-      const msg = reason || (db.active ? 'wip: ' + db.active.day + ' (' + countSets(db.active) + ' sets)' : 'sync: ' + db.sessions.length + ' sessions');
+      const state = syncData(source);
+      const files = C.repoFiles(source);
+      files['data/index.json'] = JSON.stringify(buildDigest(source));
+      const msg = reason || (source.active ? 'wip: ' + source.active.day + ' (' + countSets(source.active) + ' sets)' : 'sync: ' + source.sessions.length + ' sessions');
+      const snapshot = await GH.snapshot(settings);
+      const revision = journalRevision(snapshot.existing);
+      if (!Object.keys(files).some(p => p.startsWith('data/sessions/')) &&
+          Object.keys(snapshot.existing).some(p => p.startsWith('data/sessions/') || p === 'data/log.json'))
+        throw new Error('this phone has no sessions but GitHub does. Tap Restore from GitHub first');
+      await checkBaseline(source, settings, snapshot, state, revision);
       let r;
-      try { r = await GH.commit(files, msg, v1BackupEntries); }
-      catch (e) { if (e.status === 422 || e.status === 409) r = await GH.commit(files, msg, v1BackupEntries); else throw e; }
-      if (db.changedAt === stamp) db.dirty = false;       // edits made during the sync stay dirty
+      try { r = await GH.commit(files, msg, v1BackupEntries, settings, snapshot); }
+      catch (error) {
+        if (error.status !== 422 && error.status !== 409) throw error;
+        const latest = await GH.snapshot(settings);
+        if (latest.head === snapshot.head) throw error;
+        if (journalRevision(latest.existing) !== revision) throw syncConflict();
+        r = await GH.commit(files, msg, v1BackupEntries, settings, latest);
+      }
+      if (db !== source || syncTarget(db.settings) !== syncTarget(settings)) {
+        setSyncState(db.dirty ? 'dirty' : 'ok');
+        return false;
+      }
+      db.syncBaseline = { target: syncTarget(settings), revision: r.revision };
+      if (db.changedAt === stamp && syncData(db) === state) db.dirty = false;
       db.lastSync = new Date().toISOString(); lastSyncAt = Date.now();
+      delete db.lastSyncError;
       save(); setSyncState(db.dirty ? 'dirty' : 'ok');
       if (!silent) toast(r.changed ? 'Synced to GitHub' : 'Already up to date');
       return true;
     } catch (e) {
-      setSyncState('error'); console.error(e); db.lastSyncError = e.message; save();
+      setSyncState('error'); console.error(e);
+      if (db === source && syncTarget(db.settings) === syncTarget(settings)) { db.lastSyncError = e.message; save(); }
       if (!silent) toast('Sync failed: ' + e.message);
       return false;
     } finally { syncing = null; }
@@ -120,33 +238,40 @@ function scheduleSync() {
   syncTimer = setTimeout(() => { if (db.dirty) syncNow(true); }, wait);
 }
 async function restoreFromGitHub() {
-  if (!GH.ok()) return toast('Add your GitHub details first');
-  if (db.dirty && !confirm('You have unsynced local changes. Replace local data with the GitHub copy?')) return;
+  if (!GH.ok()) { toast('Add your GitHub details first'); return false; }
+  if (restoring || unreadable) return false;
+  restoring = true;
   try {
-    let incoming;
-    const metaTxt = await GH.raw('data/meta.json');
-    if (metaTxt) {
-      const meta = JSON.parse(metaTxt);
-      const years = [];
-      for (const y of meta.years || []) {
-        const t = await GH.raw('data/sessions/' + y + '.json');
-        if (!t) throw new Error('data/sessions/' + y + '.json is missing, nothing was changed');
-        years.push(JSON.parse(t));
-      }
-      incoming = C.fromRepoFiles(meta, years);
-    } else {
-      const v1 = (await GH.raw('data/log.json')) || (await GH.raw('data/backup/log-v1.json'));
-      if (!v1) return toast('No LiftLog data in the repo yet');
-      incoming = JSON.parse(v1);
-    }
-    const m = C.migrate(incoming);
-    if ((m.sessions || []).length < db.sessions.length &&
-        !confirm('GitHub has ' + m.sessions.length + ' sessions, this phone has ' + db.sessions.length + '. Replace anyway?')) return;
-    ['sessions', 'profile', 'program', 'coachNotes', 'bodyweight', 'scans', 'aliases', 'exercises', 'plan']
-      .forEach(k => { if (m[k] !== undefined) db[k] = m[k]; });
-    if (!db.active && m.active) db.active = m.active;
-    db.dirty = false; save(); render(); toast('Restored ' + db.sessions.length + ' sessions');
-  } catch (e) { toast('Restore failed: ' + e.message); }
+    if (syncing) await syncing;
+    const source = db, settings = { ...source.settings }, state = syncData(source);
+    const localText = localStorage.getItem(KEY), stamp = source.changedAt;
+    const snapshot = await GH.snapshot(settings);
+    const incoming = await readRemote(settings, snapshot);
+    if (!incoming) { toast('No LiftLog data in the repo yet'); return false; }
+    if (db !== source || syncTarget(db.settings) !== syncTarget(settings) || db.changedAt !== stamp ||
+        localStorage.getItem(KEY) !== localText || syncData(db) !== state)
+      throw new Error('Local data or GitHub settings changed during restore. Try again');
+    const sessions = new Set(incoming.sessions.map(stableJSON));
+    const lostSessions = source.sessions.some(session => !sessions.has(stableJSON(session)));
+    const activeConflict = source.active && incoming.active && stableJSON(source.active) !== stableJSON(incoming.active);
+    if (activeConflict) throw new Error('Both copies have active workouts. Finish or discard this phone’s workout before restoring');
+    const finishedActive = source.active && incoming.sessions.some(s => s.id === source.active.id);
+    if ((source.dirty || lostSessions || finishedActive) &&
+        !confirm('Restoring will replace local changes with the GitHub copy. A local backup will be kept. Continue?')) return false;
+    const next = { ...source };
+    SYNC_FIELDS.forEach(k => { next[k] = incoming[k]; });
+    if (!incoming.active && !finishedActive) next.active = source.active;
+    next.dirty = !!next.active && !incoming.active;
+    next.syncBaseline = { target: syncTarget(settings), revision: journalRevision(snapshot.existing) };
+    delete next.lastSyncError;
+    const backup = { ...source, settings: { ...source.settings, token: '', apiKey: '' } };
+    localStorage.setItem(RESTORE_BACKUP_KEY, JSON.stringify(backup));
+    localStorage.setItem(KEY, JSON.stringify(next));
+    db = next;
+    render(); paintSyncBadge(); toast('Restored ' + db.sessions.length + ' sessions');
+    return true;
+  } catch (e) { toast('Restore failed: ' + e.message); return false; }
+  finally { restoring = false; if (db.dirty) scheduleSync(); }
 }
 
 /* ---------------- coach via the Claude API (optional) ---------------- */
@@ -201,8 +326,16 @@ function toast(msg) {
   const t = $('#toast'); if (!t) return; t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
 }
-function setSyncState(s) { const d = $('#syncdot'); if (d) d.dataset.state = s; }
-function paintSyncBadge() { const d = $('#syncdot'); if (d && d.dataset.state !== 'syncing') d.dataset.state = db.dirty ? 'dirty' : (db.lastSyncError && !db.lastSync ? 'error' : 'ok'); }
+function setSyncState(state) {
+  const dot = $('#syncdot'); if (!dot) return;
+  dot.dataset.state = state;
+  dot.textContent = { local:'On device', ok:'Synced', syncing:'Syncing', dirty:'On device', error:'Check sync', ready:'Sync' }[state];
+  dot.setAttribute('aria-label', dot.textContent + ' · ' + (GH.ok() && state !== 'error' ? 'Sync now' : 'Open settings'));
+}
+function paintSyncBadge() {
+  const d = $('#syncdot');
+  if (d && d.dataset.state !== 'syncing') setSyncState(!GH.ok() ? 'local' : db.lastSyncError ? 'error' : db.dirty ? 'dirty' : db.lastSync ? 'ok' : 'ready');
+}
 function unit() { return db.settings.unit; }
 function go(r) { route = r; window.scrollTo(0, 0); render(); }
 const fmtW = w => (Math.round(w * 100) / 100) + '';
@@ -214,7 +347,7 @@ const countSets = a => (a.ex || []).reduce((n, e) => n + (e.sets || []).length, 
 /* ---------------- session logic ---------------- */
 function lastPerformance(name, excludeId) {
   const n = canon(name, db);
-  const s = db.sessions.filter(x => x.id !== excludeId).sort(byDateDesc);
+  const s = db.sessions.filter(x => x.id !== excludeId && !x.quick).sort(byDateDesc);
   for (const sess of s) {
     const e = (sess.ex || []).find(x => canon(x.name, db) === n && (x.sets || []).length);
     if (e) { const E = readEntry(db, sess, e); return { date: sess.date, E, e1rm: E.best }; }
@@ -233,21 +366,17 @@ function programRest(name) {
 }
 function restFor(e) { return e.rest || programRest(e.name) || exInfo(e.name, db).rest; }
 function startSession(plan) {
+  if (db.active) return;
   const p = plan || db.plan || fallbackPlan();
   db.active = {
-    id: 's' + Date.now(), date: today(), day: p.day || 'Session', start: new Date().toISOString(), notes: '',
+    id: 's' + Date.now(), date: today(), day: p.day || 'Session', ...(p.quick ? { quick: true } : {}), start: new Date().toISOString(), notes: '',
     ex: (p.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', cue: e.cue || '', rest: e.rest || undefined, sets: [] }))
   };
   uiState.open = {}; uiState.drafts = {}; saveUi();
   save(true); go('today'); wake(true);
 }
 function fallbackPlan() {
-  const prog = db.program && db.program.days;
-  if (!prog || !prog.length) return { day: 'Freestyle', ex: [] };
-  const last = db.sessions.slice().sort(byDateDesc)[0];
-  let i = 0;
-  if (last) { const idx = prog.findIndex(d => d.day === last.day); i = idx >= 0 ? (idx + 1) % prog.length : 0; }
-  return prog[i];
+  return LiftQuick.nextProgram(db) || { day: 'Freestyle', ex: [] };
 }
 function lastActivity(a) {
   let t = a.start;
@@ -256,18 +385,26 @@ function lastActivity(a) {
 }
 function finishSession(auto) {
   const a = db.active; if (!a) return;
-  a.end = auto ? lastActivity(a) : new Date().toISOString();
-  a.ex = a.ex.filter(e => (e.sets || []).length);
-  if (!a.ex.length) {
+  if (db.sessions.some(s => s.id === a.id)) {
+    toast('This workout ID is already in history. Back up both copies before continuing.');
+    return;
+  }
+  const logged = a.ex.filter(e => (e.sets || []).length);
+  if (!logged.length) {
     if (!auto && !confirm('No sets logged. Discard this session?')) return;
     db.active = null; stopRest(); save(true); render(); return;
   }
+  a.end = auto ? lastActivity(a) : new Date().toISOString();
+  a.ex = logged;
   db.sessions.push(a); db.active = null; wake(false); stopRest(); uiState.drafts = {}; uiState.open = {}; saveUi();
-  if (db.plan && db.plan.day === a.day) db.plan = null;
+  if (!a.quick && db.plan && db.plan.day === a.day) db.plan = null;
   save(true); render();
   if (auto) { toast('Closed ' + a.day + ' from ' + fmtDate(a.date) + ' at its last set'); syncNow(true); return; }
-  toast('Session saved. Syncing…');
-  syncNow(true, 'session: ' + a.date + ' ' + a.day).then(ok => toast(ok ? 'Synced. The coach can see it.' : 'Saved on this phone. Will sync when online.'));
+  window.scrollTo(0, 0);
+  Momentum.recap(a);
+  if (GH.ok()) syncNow(true, 'session: ' + a.date + ' ' + a.day).then(ok => {
+    if (!ok) toast('Sync paused. Check Settings before restoring.');
+  });
 }
 /* A session left open for 3+ hours after its last set gets closed at that last set. */
 function autoFinishStale() {
@@ -408,7 +545,10 @@ function render() {
   main.innerHTML = ''; main.dataset.route = route;
   const top = route.split(':')[0];
   const tab = { session: 'history', lift: 'stats' }[top] || top;
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.route === tab));
+  document.querySelectorAll('.tab').forEach(t => {
+    t.classList.toggle('on', t.dataset.route === tab);
+    if (t.dataset.route === tab) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
+  });
   const views = { today: viewToday, history: viewHistory, session: viewSession, stats: viewStats, lift: viewLift, settings: viewSettings };
   (views[top] || viewToday)(main, route.slice(top.length + 1));
   paintSyncBadge();
@@ -421,11 +561,22 @@ function openSheet(build) {
   closeSheet();
   const back = el('div', 'sheet-back'); back.onclick = e => { if (e.target === back) closeSheet(); };
   const sh = el('div', 'sheet'); back.appendChild(sh);
+  sh.setAttribute('role','dialog'); sh.setAttribute('aria-modal','true');
+  sh.onkeydown = e => { if (e.key === 'Escape') closeSheet(); };
   build(sh);
+  ui.opener = document.activeElement;
   document.body.appendChild(back); ui.sheet = back;
+  sh.setAttribute('aria-label', sh.querySelector('h2,h3,.kicker,.eyebrow')?.textContent || 'Workout options');
+  sh.tabIndex = -1; sh.focus({ preventScroll: true });
+  document.querySelectorAll('header, #main, nav, #rest').forEach(n => n.inert = true);
   requestAnimationFrame(() => back.classList.add('show'));
 }
-function closeSheet() { if (ui.sheet) { ui.sheet.remove(); ui.sheet = null; } }
+function closeSheet() {
+  if (!ui.sheet) return;
+  ui.sheet.remove(); ui.sheet = null;
+  document.querySelectorAll('header, #main, nav, #rest').forEach(n => n.inert = false);
+  ui.opener?.focus({ preventScroll:true });
+}
 
 /* number field with - / + and a real decimal keypad (no prompt()) */
 function numField(label, value, step, onChange, opts) {
@@ -433,12 +584,13 @@ function numField(label, value, step, onChange, opts) {
   const g = el('div', 'stepper');
   g.appendChild(el('div', 'slabel', label));
   const row = el('div', 'srow');
-  const inp = el('input', 'sval'); inp.type = 'text'; inp.inputMode = 'decimal'; inp.value = fmtW(value);
+  const inp = el('input', 'sval'); inp.type = 'text'; inp.inputMode = 'decimal'; inp.value = value === null ? '' : fmtW(value);
+  inp.setAttribute('aria-label', label); inp.placeholder = '–';
   inp.onfocus = () => inp.select();
   const clamp = v => opts.min !== undefined ? Math.max(opts.min, v) : v;
   const setV = v => { v = clamp(Math.round(v * 100) / 100); inp.value = fmtW(v); onChange(v); };
-  inp.onchange = () => { const v = parseFloat(inp.value.replace(',', '.')); if (!isNaN(v)) setV(v); else inp.value = fmtW(value); };
-  inp.oninput = () => { const v = parseFloat(inp.value.replace(',', '.')); if (!isNaN(v)) onChange(clamp(v)); };   // typed but not yet confirmed
+  inp.onchange = () => { const v = parseFloat(inp.value.replace(',', '.')); if (!isNaN(v)) setV(v); else if (opts.blank) { inp.value = ''; onChange(null); } else inp.value = fmtW(value); };
+  inp.oninput = () => { const v = parseFloat(inp.value.replace(',', '.')); if (!isNaN(v)) onChange(clamp(v)); else if (opts.blank) onChange(null); };   // typed but not yet confirmed
   row.appendChild(btn('sbtn', '−', () => setV((parseFloat(inp.value) || 0) - step)));
   row.appendChild(inp);
   row.appendChild(btn('sbtn', '+', () => setV((parseFloat(inp.value) || 0) + step)));
@@ -505,10 +657,13 @@ function pickExerciseSheet(title, onPick, exclude, suggest) {
 /* --- TODAY --- */
 function viewToday(root) {
   if (db.active) return viewActive(root);
-  weekStrip(root);
+  Momentum.week(root);
   const plan = db.plan;
-  const c = card(root, plan ? "Coach's plan" + (plan.date ? ' · ' + fmtDate(plan.date) : '') : 'No plan loaded');
+  const last = C.sessionDates(db).filter(d => d <= today()).pop();
+  const quickFirst = !last || daysAgo(last) >= 7;
+  if (quickFirst) Momentum.quickCard(root);
   if (plan) {
+    const c = card(root, "Coach's plan" + (plan.date ? ' · ' + fmtDate(plan.date) : ''));
     c.appendChild(el('h2', '', plan.day || 'Session'));
     if (plan.focus) c.appendChild(el('p', 'muted', plan.focus));
     if (plan.brief) { const b = el('div', 'brief', plan.brief); c.appendChild(b); }
@@ -526,15 +681,14 @@ function viewToday(root) {
     c.appendChild(btn('primary big', 'Start session', () => startSession(plan)));
     c.appendChild(btn('ghost', 'Clear plan', () => { db.plan = null; save(true); render(); }));
   } else {
-    c.appendChild(el('h2', '', 'Get today\'s session'));
-    c.appendChild(el('p', 'muted small', db.settings.apiKey ? 'Ask the coach below, or paste a plan from the Claude chat.' : 'Copy the plan block from the Claude chat, then tap Paste plan.'));
+    Momentum.program(root, fallbackPlan());
   }
+  if (!quickFirst) Momentum.quickCard(root);
 
   // handoff: paste (always) + ask the coach (when an API key is set)
   const h = card(root, 'Load a plan');
   const row = el('div', 'btnrow');
   row.appendChild(btn(plan ? '' : 'primary', 'Paste plan', pastePlan));
-  if (!plan) row.appendChild(btn('', 'Start ' + (fallbackPlan().day || 'session') + ' from program', () => startSession(fallbackPlan())));
   h.appendChild(row);
   if (db.settings.apiKey) {
     const note = el('input'); note.placeholder = 'Anything today? e.g. 45 min, shoulder cranky';
@@ -551,26 +705,14 @@ function viewToday(root) {
   det.appendChild(btn('', 'Load', () => loadPlanText(ta.value)));
   h.appendChild(det);
 
-  const nc = card(root, 'Standing notes for the coach');
+  const nc = el('details', 'card');
+  nc.appendChild(el('summary', '', 'Standing notes for the coach')); root.appendChild(nc);
   const nta = el('textarea'); nta.rows = 3; nta.value = db.coachNotes || '';
   nta.placeholder = 'e.g. left shoulder dislikes flat barbell benching; only 45 min on Thursdays';
   nta.oninput = () => { db.coachNotes = nta.value; save(true); };
   nc.appendChild(nta);
 
   card(root, null).appendChild(bodyweightRow());
-}
-/* This week at a glance: which days were trained, against the plan. */
-function weekStrip(root) {
-  const target = (db.profile && db.profile.days_per_week) || 4, ws = C.weekStart(today());
-  const days = new Set(db.sessions.map(s => s.date)), c = card(root, null, 'week');
-  const row = el('div', 'wk'); let n = 0;
-  'MTWTFSS'.split('').forEach((l, i) => {
-    const d = addDays(ws, i), on = days.has(d); if (on) n++;
-    const cell = el('div', 'wd' + (on ? ' on' : '') + (d === today() ? ' today' : '')); cell.appendChild(el('i', '', on ? '✓' : '')); cell.appendChild(el('span', '', l)); row.appendChild(cell);
-  });
-  c.appendChild(row);
-  const last = db.sessions.slice().sort(byDateDesc)[0], ago = last ? daysAgo(last.date) : null;
-  c.appendChild(el('div', 'muted small', n + ' of ' + target + ' this week' + (last ? ' · last session ' + (ago === 0 ? 'today' : ago === 1 ? 'yesterday' : ago + ' days ago') + ' (' + last.day + ')' : '')));
 }
 function loadPlanText(v) {
   v = String(v || '').trim(); if (!v) return false;
@@ -589,6 +731,7 @@ function viewActive(root) {
   const a = db.active;
   const head = card(root, 'In progress · ' + fmtDate(a.date));
   head.appendChild(el('h2', '', a.day));
+  if (a.quick) head.appendChild(el('div', 'session-mode', 'Quick play · Keep it light. Finish whenever you like.'));
   const meta = el('div', 'muted small'); meta.id = 'actMeta'; head.appendChild(meta);
   const planned = a.ex.reduce((n, e) => n + (parseTarget(e.target).sets || 0), 0);
   const doneWork = a.ex.reduce((n, e) => { const t = parseTarget(e.target).sets, d = C.warmupFlags(e.sets, exInfo(e.name, db)).filter(x => !x).length; return n + (t ? Math.min(d, t) : 0); }, 0);
@@ -616,7 +759,7 @@ function viewActive(root) {
     if (!open) return;
 
     const lp = lastPerformance(e.name, a.id);
-    if (lp) c.appendChild(el('div', 'lastline', 'Last ' + fmtDate(lp.date) + ': ' + lp.E.work.map(s => setStr(s, info) + (s.rir !== '' ? '@' + s.rir : '')).join('  ') + '  ·  e1RM ' + lp.e1rm));
+    if (lp && !a.quick) c.appendChild(el('div', 'lastline', 'Last ' + fmtDate(lp.date) + ': ' + lp.E.work.map(s => setStr(s, info) + (s.rir !== '' ? '@' + s.rir : '')).join('  ') + '  ·  e1RM ' + lp.e1rm));
     if (e.cue) c.appendChild(el('div', 'note', e.cue));
     c.appendChild(el('div', 'muted tiny-note', 'Weight is ' + (LOAD_NOTE[info.load] || '') + (info.perSide ? ' · log each side as its own set' : '')));
 
@@ -644,7 +787,7 @@ function viewActive(root) {
   nc.appendChild(ta);
 
   const fin = card(root, null);
-  fin.appendChild(btn('primary big', 'Finish & sync', () => finishSession(false)));
+  fin.appendChild(btn('primary big', GH.ok() ? 'Finish & sync' : 'Finish session', () => finishSession(false)));
   fin.appendChild(btn('ghost', 'Discard session', () => { if (confirm('Discard this session?')) { db.active = null; wake(false); stopRest(); uiState.drafts = {}; saveUi(); save(true); render(); } }));
 }
 function paintActiveMeta() {
@@ -670,24 +813,29 @@ function exerciseMenu(a, ei) {
    so locking the phone mid-entry never resets it to the defaults. */
 function setEntry(e, lp, info, t) {
   const prev = (e.sets || [])[e.sets.length - 1];
-  const lastWork = lp ? lp.E.work[lp.E.work.length - 1] : null;
+  const quick = db.active.quick;
+  const lastWork = lp && !quick ? lp.E.work[lp.E.work.length - 1] : null;
   let w = prev ? prev.w : lastWork ? lastWork.w : 0, r = prev ? prev.r : lastWork ? lastWork.r : 8;
   let rir = prev && hasRir(prev) ? prev.rir : t.rir !== null ? t.rir : 2;
   if (!prev && e.target) {                         // aim at the top of the range, at the prescribed load
     if (t.hi) r = t.hi;
     if (t.load !== null) w = info.load === 'assisted' ? Math.abs(t.load) : Math.max(0, t.load);
   }
+  const chooseLoad = quick && info.load !== 'bw' && info.load !== 'assisted';
+  if (chooseLoad && !prev) w = null;
+  if (quick && !prev && t.lo) r = t.lo;
   let warm = false;
   const dk = db.active.id + '|' + e.name, d = uiState.drafts[dk];
   if (d) { w = d.w; r = d.r; rir = d.rir; warm = !!d.warm; }
   const keep = () => { uiState.drafts[dk] = { w, r, rir, warm }; saveUi(); };
   const box = el('div', 'entry');
-  box.appendChild(numField(info.load === 'assisted' ? 'Assist' : info.load === 'bw' ? 'Added' : 'Weight', w, info.step, v => { w = v; keep(); }, { min: 0 }));
+  box.appendChild(numField(info.load === 'assisted' ? 'Assist' : info.load === 'bw' ? 'Added' : 'Weight', w, info.step, v => { w = v; keep(); }, { min: 0, blank: chooseLoad }));
   box.appendChild(numField('Reps', r, 1, v => { r = v; keep(); }, { min: 0 }));
   box.appendChild(numField('RIR', rir, 1, v => { rir = v; keep(); }, { min: 0 }));
   const wb = btn('warmbtn' + (warm ? ' on' : ''), 'Warm-up', () => { warm = !warm; wb.classList.toggle('on', warm); keep(); });
   box.appendChild(wb);
   box.appendChild(btn('primary logbtn', 'Log set', () => {
+    if (chooseLoad && w === null) { toast('Choose a light weight first'); box.querySelector('input').focus(); return; }
     if (!r) return;
     const best = warm ? 0 : bestEver(e.name, db.active.id);
     e.sets.push({ w, r, rir, t: warm ? 'w' : 'n', at: new Date().toISOString() });
@@ -777,11 +925,12 @@ function viewStats(root, sub) {
 function statsOverview(root) {
   const series = liftSeries(db), bs = C.blockStart(db), target = (db.profile && db.profile.days_per_week) || 4;
   const weeks = C.weeklyStats(db, 16), lo = C.layoffs(db), si = C.strengthIndex(db, series), prs = C.prFeed(db, series);
-  const last28 = db.sessions.filter(s => daysAgo(s.date) <= 28 && daysAgo(s.date) >= 0).length;
+  Momentum.overview(root);
+  const last28 = db.sessions.filter(s => C.inWindow(s.date, 28)).length;
   const w12 = weeks.slice(-12), avg = round1(w12.reduce((n, w) => n + w.sessions, 0) / w12.length);
 
   // 1. consistency first: it decides everything else on this page
-  const c = card(root, 'Showing up');
+  const c = card(root, 'Showing up · through today');
   const h = el('div', 'headline'); h.appendChild(el('span', 'big-num', String(last28))); h.appendChild(el('span', 'muted', ' of ' + target * 4 + ' planned sessions in the last 28 days'));
   c.appendChild(h);
   c.appendChild(weekBars(weeks, target));
@@ -831,7 +980,7 @@ function statsOverview(root) {
 
   // 4. PR feed
   const pc = card(root, 'Personal records');
-  const pr28 = prs.filter(p => daysAgo(p.date) <= 28).length;
+  const pr28 = prs.filter(p => C.inWindow(p.date, 28)).length;
   pc.appendChild(el('div', 'muted small', pr28 + ' in the last 28 days, ' + prs.length + ' all time (best estimated 1RM on a lift).'));
   prs.slice(0, 6).forEach(p => {
     const r = el('div', 'exrow'); r.onclick = () => go('lift:' + p.name);
@@ -928,7 +1077,7 @@ function statsBody(root) {
   const b = card(root, 'Bodyweight');
   const bw = (db.bodyweight || []).slice().sort(byDateAsc);
   if (bw.length) {
-    const last7 = bw.filter(x => daysAgo(x.date) <= 7), src = last7.length ? last7 : bw.slice(-1);
+    const last7 = bw.filter(x => C.inWindow(x.date, 7)), src = last7.length ? last7 : bw.slice(-1);
     b.appendChild(el('div', 'big-num', round1(src.reduce((s, x) => s + x.w, 0) / src.length) + ' ' + unit()));
     b.appendChild(el('div', 'muted small', (last7.length ? '7-day average' : 'latest, ' + fmtDate(src[0].date)) + ' · ' + bw.length + ' entries'));
     if (bw.length >= 3) b.appendChild(lineChart(bw.map(x => ({ date: x.date, y: x.w, label: x.w + ' ' + unit() })), { height: 130, label: 'Bodyweight' }));
@@ -1143,6 +1292,30 @@ function viewLift(root, name) {
 }
 
 /* --- SETTINGS --- */
+/* Merge only completed workouts with new IDs. Never replace a local edit,
+   current session, plan, device settings, or sync baseline from a file. */
+function recoverSessions(backup) {
+  if (!backup || !Array.isArray(backup.sessions)) throw new Error('Select a LiftLog backup or year file.');
+  if (backup.settings?.unit && backup.settings.unit !== unit()) throw new Error('Backup and phone weight units differ.');
+  const existing = new Map(db.sessions.map(s => [s.id, s]));
+  if (db.active) existing.set(db.active.id, db.active);
+  const additions = [];
+  let conflicts = 0;
+  for (const session of backup.sessions) {
+    if (!validSession(session)) throw new Error('Invalid workout in the file. No workouts imported.');
+    if (existing.has(session.id)) {
+      if (stableJSON(existing.get(session.id)) !== stableJSON(session)) conflicts++;
+    } else { additions.push(session); existing.set(session.id, session); }
+  }
+  const skipped = conflicts ? ' Kept the local version of ' + conflicts + ' differing workout(s).' : '';
+  if (!additions.length) return toast('No missing workouts.' + skipped);
+  if (!confirm('Add ' + additions.length + ' missing workout(s) to this device? Existing entries will stay as they are.' + skipped)) return;
+  const next = { ...db, sessions: db.sessions.concat(additions).sort(byDateAsc), dirty:true, changedAt:new Date().toISOString() };
+  // Let storage failure abort recovery before changing the running app.
+  localStorage.setItem(KEY, JSON.stringify(next));
+  Object.assign(db, next); scheduleSync(); render(); toast('Recovered ' + additions.length + ' workout(s).' + skipped);
+}
+
 function viewSettings(root) {
   const s = db.settings;
   const f = (c, label, key, type, ph) => {
@@ -1165,7 +1338,10 @@ function viewSettings(root) {
   c.appendChild(btn('primary', 'Sync now', () => syncNow()));
   c.appendChild(btn('', 'Restore from GitHub', restoreFromGitHub));
   c.appendChild(el('div', 'muted small', (db.lastSync ? 'Last sync ' + new Date(db.lastSync).toLocaleString() : 'Never synced') + (db.dirty ? ' · unsynced changes' : '')));
-  if (db.lastSyncError && db.dirty) c.appendChild(el('div', 'muted tiny-note', 'Last error: ' + db.lastSyncError));
+  if (db.lastSyncError) {
+    c.appendChild(el('div', 'note', db.lastSyncError));
+    c.appendChild(el('p', 'muted small', 'If the copies differ, download a full backup below before restoring. You can then import any missing workouts.'));
+  }
 
   const tm = card(root, 'Rest timer');
   const tog = (label, key, note, after) => {
@@ -1208,6 +1384,24 @@ function viewSettings(root) {
     const blob = new Blob([JSON.stringify(Object.assign({}, db, { settings: Object.assign({}, db.settings, { token: '', apiKey: '' }) }), null, 1)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'liftlog-backup-' + today() + '.json'; a.click();
   }));
+  const file = el('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+  file.onchange = async () => {
+    try { if (file.files[0]) recoverSessions(JSON.parse(await file.files[0].text())); }
+    catch (error) { toast('Import failed. ' + error.message); }
+    finally { file.value = ''; }
+  };
+  d.append(file, btn('', 'Import missing workouts', () => file.click()));
+  if (localStorage.getItem(RESTORE_BACKUP_KEY)) {
+    d.appendChild(btn('', 'Recover missing workouts from last restore', () => {
+      try { recoverSessions(JSON.parse(localStorage.getItem(RESTORE_BACKUP_KEY))); }
+      catch (error) { toast('Recovery failed. ' + error.message); }
+    }));
+    d.appendChild(btn('', 'Download pre-restore copy', () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([localStorage.getItem(RESTORE_BACKUP_KEY)], {type:'application/json'}));
+      a.download = 'liftlog-before-restore.json'; a.click(); URL.revokeObjectURL(a.href);
+    }));
+  }
   d.appendChild(btn('ghost', 'Reset local data', () => {
     if (confirm('Erase local data on this phone? Synced data in GitHub is kept.')) { localStorage.removeItem(KEY); localStorage.removeItem(KEY_V1); db = load(); render(); }
   }));
@@ -1229,7 +1423,7 @@ function handleHash() {
   }
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && document.addEventListener) {
-  window.addEventListener('hashchange', () => { handleHash(); render(); });
+  window.addEventListener('hashchange', () => { if (!unreadable) { handleHash(); render(); } });
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.tab').forEach(t => t.onclick = () => go(t.dataset.route));
     $('#restStop').onclick = ev => { ev.stopPropagation(); stopRest(); };
@@ -1238,9 +1432,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && document
     $('#rfPlus').onclick = () => addRest(30);
     $('#rfSkip').onclick = stopRest;
     $('#rfClose').onclick = closeRestFull;
-    $('#syncdot').onclick = () => syncNow();
+    if (unreadable) {
+      const warning = card($('#main'), 'Local storage unavailable', 'trouble');
+      warning.appendChild(el('p', '', 'LiftLog could not open this device’s log. Writes are paused. Keep the app data on this device and check storage access before reloading.'));
+      document.querySelectorAll('.tab').forEach(t => t.disabled = true);
+      return;
+    }
+    $('#syncdot').onclick = () => GH.ok() && !db.lastSyncError ? syncNow() : go('settings');
     if (!db.program) {
-      fetch('data/program.json').then(r => r.ok ? r.json() : null).then(j => { if (j) { db.program = j; save(); render(); } }).catch(() => {});
+      fetch('data/program.json').then(r => r.ok ? r.json() : null).then(j => { if (j && !db.program) { db.program = j; save(); render(); } }).catch(() => {});
     }
     save();                         // persists the v2 copy under the new key on first run
     autoFinishStale(); handleHash();

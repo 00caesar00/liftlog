@@ -15,9 +15,31 @@ A single-user training log that an LLM can read. No backend, no account, no subs
         └──── optional: "Ask the coach" calls the Claude API directly, plan loads itself
 ```
 
+## Getting back into training
+
+**Quick Play** on Today gives you a short workout without an API key. Choose about 8, 15 or
+25 minutes and a mixed, upper or lower session. Shuffle for another pairing. The picker
+favors movements you've logged and gives recently trained lifts a break. Pick your own
+weight and finish whenever you want. A regular day or pasted coach plan stays queued.
+A quick session still counts in the log, volume, estimated max history and attendance.
+
+**Progress** compares 7, 28 or 84 days against the immediately preceding period. Tap a
+calendar day to open the workouts. Use the arrows to move back in time, or jump to the
+last active period after a break. The comparison shows distinct days, sessions, working
+sets, volume, estimated max PRs, recorded minutes and Quick Play sessions. The lift list
+compares each lift's best estimated max in both periods. Missing timestamps add no minutes.
+Returning after a gap of at least 10 calendar days counts as a comeback.
+
+**Recovery** lives in Settings under Data. Download a full backup before changing devices
+or restoring. If GitHub changed on another device, sync pauses. Restore reads a single
+Git commit and saves a local copy first. To combine different sets of workouts, restore
+and then import the missing sessions from a backup. Existing IDs, plans and settings
+stay intact during import. If the same ID has different edits, compare backups manually.
+The next restore replaces the local recovery copy, so download it first if you need it.
+
 ## Design notes
 
-**GitHub is the database.** Free, versioned (every sync is a commit, nothing is silently lost),
+**GitHub is the database.** Sync uses versioned commits. The repository
 has a CORS-enabled API a browser can call, and serves files at a plain URL that Claude can
 fetch without auth. A real database would need a server and a secret Claude cannot send.
 
@@ -65,6 +87,9 @@ test. `test.js` runs every migration against the real v1 log.
 | `index.html` | shell and styles |
 | `core.js` | pure logic: catalog, aliases, warm-ups, e1RM, analytics, rotation, digest, migrations, repo layout |
 | `app.js` | UI, rest timer, Progress screens, GitHub sync, optional Claude API call |
+| `quick.js` | Short sessions and regular program rotation |
+| `insights.js` | Calendar, comeback counts and period comparisons |
+| `momentum.js`, `momentum.css` | Today, workout picker, recap, interactive Progress overview and theme |
 | `sw.js` | offline cache |
 | `data/program.json` | the 4-day upper/lower template |
 | `data/meta.json` | profile, program, notes, bodyweight, scans, aliases, plan, open session |
@@ -74,7 +99,12 @@ test. `test.js` runs every migration against the real v1 log.
 | `COACH.md` | coaching ruleset: edit this to change how the coach behaves |
 | `PROJECT-INSTRUCTIONS.md` | paste into a Claude project |
 | `SETUP.md` | one-time setup and upgrade notes |
-| `test.js`, `test-ui.js` | `npm i && npm test` |
+| `test.js`, `test-*.js` | Run `npm ci && npm test` with Node 22. GitHub and coach requests are simulated. |
+
+Serve the folder locally with `python3 -m http.server 8000 --bind 127.0.0.1`.
+Open `http://127.0.0.1:8000/` in a fresh browser profile to try it with empty storage.
+Keep production credentials out of test builds. Bump the service worker version on
+each new shell release. An update activates once existing tabs close.
 
 ## Adding an exercise to the library
 

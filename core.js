@@ -129,6 +129,7 @@ function daysAgo(dateStr, ref) {
   const a = new Date((ref || today()) + 'T00:00:00'), b = new Date(dateStr + 'T00:00:00');
   return Math.round((a - b) / 86400000);
 }
+function inWindow(date, days, ref) { const age = daysAgo(date, ref); return age >= 0 && age < days; }
 function addDays(dateStr, n) { const d = new Date(dateStr + 'T00:00:00'); d.setDate(d.getDate() + n); return today(d); }
 const byDateAsc = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : ((a.start || '') < (b.start || '') ? -1 : 1);
 const byDateDesc = (a, b) => -byDateAsc(a, b);
@@ -522,7 +523,8 @@ function fromRepoFiles(meta, yearFiles) {
 function buildDigest(db, ref) {
   ref = ref || today();
   const sessions = (db.sessions || []).slice().sort(byDateDesc);
-  const last28 = sessions.filter(s => daysAgo(s.date, ref) <= 28 && daysAgo(s.date, ref) >= 0);
+  const lastProgram = sessions.find(s => !s.quick && (db.program?.days || []).some(d => d.day === s.day));
+  const last28 = sessions.filter(s => inWindow(s.date, 28, ref));
   const series = liftSeries(db), bStart = blockStart(db);
   const compactSets = (E) => E.sets.map(s => { const a = [s.w, s.r, s.rir]; if (s.warm) a.push('w'); return a; });
 
@@ -555,7 +557,7 @@ function buildDigest(db, ref) {
   const wk = hardSetsByMuscle(last28, db), weekly = {};
   Object.keys(wk).forEach(k => weekly[k] = round1(wk[k] / 4));
   const bw = (db.bodyweight || []).slice().sort(byDateAsc);
-  const bw7 = bw.filter(x => daysAgo(x.date, ref) <= 7);
+  const bw7 = bw.filter(x => inWindow(x.date, 7, ref));
   const a = db.active;
   const wks = weeklyStats(db, 12, ref), lo = layoffs(db);
   const si = strengthIndex(db, series), siLast = si[si.length - 1], siPeak = si.reduce((m, x) => !m || x.all > m.all ? x : m, null);
@@ -578,6 +580,9 @@ function buildDigest(db, ref) {
     status: {
       today: ref,
       sessions_last_28d: last28.length,
+      last_program_day: lastProgram ? lastProgram.day : null,
+      last_program_date: lastProgram ? lastProgram.date : null,
+      quick_sessions_last_28d: last28.filter(s => s.quick).length,
       last_session_date: sessions[0] ? sessions[0].date : null,
       days_since_last: sessions[0] ? daysAgo(sessions[0].date, ref) : null,
       weekly_sets_by_muscle_28d: weekly,
@@ -596,11 +601,11 @@ function buildDigest(db, ref) {
     recent_prs: prs.slice(0, 8).map(p => [p.date, p.name, p.e1]),
     rotation: rotation(db, ref).map(r => ({ lift: r.name, day: r.day, role: r.role, pattern: r.pattern, exposures_in_a_row: r.run,
       since: r.since, due_for_swap: r.due, alternatives: r.alternatives.map(x => x.last ? x.name + ' (last ' + x.last + ')' : x.name) })),
-    in_progress: a ? { date: a.date, day: a.day, started: a.start,
+    in_progress: a ? { date: a.date, day: a.day, started: a.start, ...(a.quick ? { quick: true } : {}),
       ex: (a.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', sets: compactSets(readEntry(db, a, e)) })) } : null,
     lifts,
     recent_sessions: sessions.slice(0, 4).map(s => ({
-      date: s.date, day: s.day, notes: s.notes || '', volume: sessionVolume(s, db),
+      date: s.date, day: s.day, ...(s.quick ? { quick: true } : {}), notes: s.notes || '', volume: sessionVolume(s, db),
       ex: (s.ex || []).map(e => { const E = readEntry(db, s, e); return { name: E.name, target: E.target, sets: compactSets(E) }; })
     })),
     next_plan: db.plan ? { day: db.plan.day, focus: db.plan.focus || '', date: db.plan.date, ex: (db.plan.ex || []).map(e => e.name + ' | ' + (e.target || '')) } : null
@@ -623,7 +628,7 @@ function b64EncodeUtf8(str) {
 
 const LiftCore = {
   CATALOG, BUILTIN_ALIASES, MUSCLES, MUSCLE_LABEL, KIND_LABEL, LOAD_NOTE, DEFAULT_REST, SCHEMA, DEFAULT_DB, MIGRATIONS,
-  clone, round1, today, daysAgo, addDays, byDateAsc, byDateDesc, hasRir, e1rm, bestE1rm, parseTarget, seedWeight,
+  clone, round1, today, daysAgo, addDays, byDateAsc, byDateDesc, inWindow, hasRir, e1rm, bestE1rm, parseTarget, seedWeight,
   canon, exInfo, warmupFlags, bodyweightOn, effLoad, readEntry, sessionVolume, hardSetsByMuscle, liftSeries, liftSummary,
   REP_CAP, weekStart, sessionDates, layoffs, blockStart, weeklyStats, region, strengthIndex, prFeed, rotation,
   parseTextPlan, extractPlanBlock, parseAnyPlan, b64urlEncode, b64urlDecode, b64EncodeUtf8,

@@ -67,8 +67,13 @@ Write targets in the same convention so the numbers mean the same thing to both 
 
 ## 3. Choosing today's session
 
-1. Look at `recent_sessions[0].day` and rotate: Upper A → Lower A → Upper B → Lower B.
-2. If `days_since_last >= 7`, treat it as a return: same exercises, −10% load, one fewer
+1. Rotate Upper A → Lower A → Upper B → Lower B from `status.last_program_day`.
+   For older digests, use the most recent regular program day in `recent_sessions`.
+   A session marked `quick: true` is an optional Quick Play workout. Count its work toward
+   attendance and volume. Keep the next regular day in place. A deliberately light session
+   can lower an estimate, so check the previous regular session before adjusting a load
+   or calling a stall.
+2. Use `status.last_program_date` for the last regular day when available. After 7 or more days away, treat it as a return: same exercises, −10% load, one fewer
    set per exercise. Do not try to make up missed volume.
 3. If he states a constraint in chat ("45 minutes", "shoulder is cranky", "gym is packed"),
    that overrides the rotation. Trim isolations first, never the primary compound.

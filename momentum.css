@@ -1,0 +1,120 @@
+/* High contrast in the gym, with locally available system fonts. */
+:root {
+  --bg:#101211; --card:#1b1e1c; --card2:#282c29; --line:#363b37; --grid:#353b36;
+  --fg:#f5f7f1; --muted:#afb7b0; --accent:#ccfa68; --accent-dim:#6e9741; --accent2:#abbfff;
+  --num:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;
+  color-scheme:dark;
+}
+html,body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif }
+body { padding-bottom:calc(160px + env(safe-area-inset-bottom)); font-variant-numeric:tabular-nums }
+header,nav { background:rgba(16,18,17,.96); backdrop-filter:blur(22px); padding-inline:max(16px,calc((100vw - 608px) / 2)) }
+header { border:0; padding-top:calc(env(safe-area-inset-top) + 14px) }
+h1,h2,h3 { letter-spacing:-.045em; line-height:1.14 }
+header h1 { display:flex; align-items:center; gap:9px; font-size:23px; letter-spacing:-1px; font-weight:800 }
+header h1 svg { width:29px; color:var(--accent) }
+#syncdot { width:auto; height:36px; margin:0; border:none; background:none; display:flex; gap:7px; font-size:12px; padding:0 3px }
+#syncdot::after { content:''; width:8px; height:8px; border-radius:50%; background:currentColor }
+#main { padding:12px 16px }
+.card { border-radius:20px; padding:17px; margin-bottom:14px; overflow-wrap:anywhere }
+button { cursor:pointer; font-family:inherit }
+button:disabled { opacity:.35; cursor:default }
+button:focus-visible,summary:focus-visible,.tab:focus-visible { outline:2px solid var(--accent2); outline-offset:2px }
+button.primary { font-weight:720 }
+button.link { background:transparent; border:none; padding:8px 0; margin:0; font-size:13px; color:var(--accent) }
+button.action,button.shuffle { width:100%; margin:0; padding:14px 16px; min-height:48px; font-size:16px; line-height:1.2; font-weight:700 }
+button.action,.edge { display:flex; align-items:center; justify-content:space-between; gap:10px }
+button.action span { line-height:.8; font-size:23px }
+button.shuffle { margin-top:8px }
+nav { border-top:1px solid var(--line) }
+.tab { display:flex; flex-direction:column; align-items:center; gap:4px; padding:11px 2px 9px; font-size:11px }
+.tab svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; width:21px; height:21px }
+#rest { bottom:calc(70px + env(safe-area-inset-bottom)); max-width:608px; margin:auto }
+.weekline { margin:0 2px 20px }
+.weekline h2 { font-size:19px; margin:0 }
+.weekday-grid { display:grid; grid-template-columns:repeat(7,1fr); margin:8px -6px 0 }
+.weekday { display:grid; justify-items:center; gap:5px; color:var(--muted); font-size:11px; font-weight:600 }
+.weekday b { display:grid; place-items:center; width:36px; height:36px; color:var(--fg); background:var(--card2); border-radius:50%; font-size:14px }
+.weekday.hit b { background:var(--accent); color:var(--bg) }
+.weekday.now b { outline:2px solid var(--accent); outline-offset:2px }
+.weekday.now { color:var(--accent) }
+.eyebrow,.comparison { text-transform:uppercase; letter-spacing:1.4px; font-size:11px; font-weight:750; color:var(--accent) }
+.play { position:relative; isolation:isolate; padding:20px; background:var(--accent); color:#172214; border:none; overflow:hidden }
+.play .eyebrow { color:inherit; display:flex; gap:7px; align-items:center }
+.play .eyebrow::before { content:''; width:11px; height:16px; background:currentColor; clip-path:polygon(50% 0,100% 0,62% 40%,100% 40%,16% 100%,34% 55%,0 55%) }
+.play h2 { max-width:71%; font-weight:820; font-size:clamp(27px,7.3vw,37px); margin:12px 0 6px; letter-spacing:-.058em }
+.play p { width:62%; max-width:242px; margin:0 0 19px; font-size:14px; font-weight:500; line-height:1.38 }
+.bell { position:absolute; top:9%; right:-1%; width:40%; max-width:205px; z-index:-1 }
+.play button.ink { background:#131913; color:white; border:none; margin-top:10px }
+.play .action span { color:var(--accent) }
+.choice { display:flex; gap:5px; margin:12px 0; padding:4px; background:var(--bg); border-radius:13px }
+.choice button { font-size:14px; flex:1; background:none; color:var(--muted); padding:11px 4px; margin:0; border:none; border-radius:10px }
+.choice [aria-pressed=true] { background:var(--card2); color:var(--fg) }
+.play .choice { padding:0; background:none; gap:7px; margin:0 }
+.play .choice button { color:inherit; border:1px solid #17221450 }
+.play .choice button[aria-pressed=true] { background:#f7ffe7; border-color:#f7ffe7 }
+.play button:focus-visible { outline-color:var(--bg) }
+.program h2,.sheet h2 { margin:10px 0 4px; font-size:26px }
+.moves { margin:14px 0 }
+.moves summary,.about summary,details summary { padding:6px 0; cursor:pointer; font-size:14px; font-weight:600 }
+.move { display:flex; gap:14px; padding:10px 0; align-items:center; border-bottom:1px solid var(--line) }
+.move>span { color:var(--accent); font-size:13px; font-weight:700 }
+.quick-sheet p { margin:10px 0 16px }
+.sheet { padding:18px 18px calc(20px + env(safe-area-inset-bottom)); max-height:90dvh; overscroll-behavior:contain }
+.sheet .eyebrow { margin-top:4px }
+.insights { padding:16px }
+.insights h2 { font-size:21px; margin:0 }
+.insights .choice { margin:0; padding:3px; gap:0 }
+.insights .choice button { padding:9px 10px; font-size:13px; flex:1 0 auto; white-space:nowrap }
+.insights .choice [aria-pressed=true] { color:var(--accent) }
+.pager { display:flex; align-items:center; justify-content:space-between; margin:16px 0; font-size:14px; text-align:center; gap:5px }
+.pager button { padding:0; width:38px; height:38px; margin:0; font-size:24px; line-height:1 }
+.insights .headline { display:flex; align-items:baseline; gap:8px; margin:10px 0 14px; font-size:14px }
+.insights .big-num { color:var(--accent); letter-spacing:-1px }
+.daygrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:5px }
+.daygrid button { height:clamp(32px,9vw,43px); font-size:12px; font-weight:600; border-radius:9px; margin:0; padding:0; border:none; color:var(--muted) }
+.daygrid .trained { background:rgb(204 250 104 / var(--intensity)); color:#0c100c; font-weight:750 }
+.daygrid .chosen { outline:1.5px solid var(--fg); outline-offset:1px }
+.day-detail { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px; min-height:40px; margin:6px 0 4px }
+.daygrid.wide { grid-template-columns:repeat(14,minmax(0,1fr)); gap:4px }
+.daygrid.wide button { height:30px; border-radius:5px; font-size:10px }
+.comparison { border-top:1px solid var(--line); padding:16px 0 12px; color:var(--muted); font-size:10px; letter-spacing:1px }
+.metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 10px; font-size:12px }
+.metrics strong { display:block; font-size:clamp(17px,5.4vw,26px); margin:1px 0; letter-spacing:-.04em }
+.gain { color:var(--accent) }
+.comparables { margin:18px 0 4px; border-top:1px solid var(--line) }
+.comparables h3 { margin:14px 0 4px; font-size:19px }
+.comparables p { margin:0 0 8px }
+.mover { margin:0; width:100%; font-size:13px; padding:12px 0; background:none; border:none; border-top:1px solid var(--line); border-radius:0; display:grid; grid-template-columns:1fr auto minmax(56px,auto); align-items:center; text-align:left; gap:5px }
+.mover b { text-align:right; white-space:nowrap }
+.mover .muted { white-space:nowrap; font-size:12px }
+.daygrid.wide button { min-width:0 }
+body:has(.sheet-back) { overflow:hidden }
+#toast { z-index:60 }
+.about { margin:10px 0 0; color:var(--muted) }
+.about summary { font-size:12px }
+.trouble { border-color:var(--warn) }
+.session-mode { margin-top:8px; color:var(--accent); font-size:13px }
+@media(max-width:380px){
+  #main { padding-inline:10px }
+  .card { padding:13px }
+  .play { padding:16px }
+  .choice button { padding-inline:3px }
+  .metrics { gap:14px 4px }
+  .insights .choice button { padding:9px 7px }
+  .insights h2 { font-size:18px }
+  .insights .edge { gap:4px }
+  .metrics .small { font-size:12px }
+  .sbtn { width:21px }
+  .seg button { font-size:13px }
+  .sval { font-size:16px }
+  .weekday b { width:31px; height:31px }
+}
+@media(min-width:510px){
+  .play p { font-size:16px }
+  .bell { top:1%; right:5%; width:34% }
+  .daygrid.wide button { font-size:12px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .quick-sheet h2 { animation:arrive .19s ease-out }
+  @keyframes arrive { from { transform:translateY(5px); opacity:.4 } }
+}

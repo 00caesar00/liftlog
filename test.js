@@ -129,6 +129,10 @@ eq('RDL 135 warm-up excluded from working sets', rdl[1].work, 4);
 const d = C.buildDigest(m, '2026-08-27');
 eq('digest schema', d.schema, 'liftlog/3');
 eq('28-day session count', d.status.sessions_last_28d, 8);
+const edge = C.buildDigest({ ...m, sessions: ['2026-08-01','2026-08-02','2026-08-29','2026-08-30'].map((date,i) =>
+  ({ date, id: 'edge' + i, day: i === 2 ? 'Extra' : 'Upper A', quick: i === 2, ex: [] })) }, '2026-08-29');
+eq('28 calendar days exclude day 29 and tomorrow', edge.status.sessions_last_28d, 2);
+eq('extra training is counted separately', edge.status.quick_sessions_last_28d, 1);
 ok('every muscle-credited set counts (no unknown names)', Object.keys(d.lifts).every(n => C.exInfo(n, m).known));
 ok('lift series present', d.lifts['Leg Press'].series.length === 3);
 ok('stall flag is boolean', typeof d.lifts['Chest-Supported Row'].stalled === 'boolean');
@@ -146,8 +150,18 @@ ok('recent 26 weeks kept per session', d2.lifts['Leg Press'].series.length <= 27
 ok('older months summarised', d2.lifts['Leg Press'].monthly_best_older.length >= 6);
 
 console.log('\nanalytics on the real 26-session log');
-const real = C.migrate(C.fromRepoFiles(JSON.parse(fs.readFileSync(path.join(__dirname, 'data/meta.json'), 'utf8')), [JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions/2026.json'), 'utf8'))]));
-const REF = '2026-11-15';
+// Use the frozen v1 metadata and the sessions on record at this checkpoint.
+const REF = '2026-11-11';
+const year = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions/2026.json'), 'utf8'));
+const real = { ...m, sessions: year.sessions.filter(s => s.date <= REF) };
+const liveMeta = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/meta.json'), 'utf8'));
+const years = liveMeta.years.map(y => JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions', y + '.json'), 'utf8')));
+const rebuilt = C.repoFiles(C.migrate(C.fromRepoFiles(liveMeta, years)));
+ok('every existing workout survives a full read and write', years.every(y => {
+  const roundTrip = JSON.parse(rebuilt['data/sessions/' + y.year + '.json']);
+  return JSON.stringify(roundTrip.sessions) === JSON.stringify(y.sessions.slice().sort(C.byDateAsc));
+}));
+eq('analytics checkpoint', real.sessions.length, 26);
 eq('e1RM sees reps above 12 now', [C.e1rm(20, 12), C.e1rm(20, 15)], [28, 30]);
 eq('week starts on Monday', [C.weekStart('2026-11-15'), C.weekStart('2026-11-09')], ['2026-11-09', '2026-11-09']);
 eq('three breaks of 10+ days found', C.layoffs(real).map(x => x.days), [13, 25, 18]);
@@ -156,7 +170,9 @@ const wk = C.weeklyStats(real, 16, REF);
 eq('16 weeks, oldest first', [wk.length, wk[15].start], [16, '2026-11-09']);
 eq('weekly session counts add up', wk.reduce((n, x) => n + x.sessions, 0), real.sessions.filter(x => x.date >= wk[0].start).length);
 eq('this week: 3 sessions', wk[15].sessions, 3);
-ok('weekly muscle sets match the 28-day figure', (() => { const four = C.weeklyStats(real, 4, '2026-11-11'), h = C.hardSetsByMuscle(real.sessions.filter(x => x.date >= four[0].start), real);
+const extended = { ...real, sessions: real.sessions.concat([{ date: '2026-11-15', ex: [] }, { date: '2026-11-16', ex: [] }]) };
+eq('Sunday closes the week and Monday opens the next', C.weeklyStats(extended, 2, '2026-11-16').map(w => w.sessions), [4, 1]);
+ok('weekly muscle sets match the 28-day figure', (() => { const four = C.weeklyStats(real, 4, REF), h = C.hardSetsByMuscle(real.sessions.filter(x => x.date >= four[0].start), real);
   return C.MUSCLES.every(m => Math.abs(four.reduce((n, x) => n + x.m[m], 0) - h[m]) < 0.2); })());
 const rs = C.liftSeries(real), si = C.strengthIndex(real, rs);
 ok('strength index starts at 100 and has upper and lower', si[0].all === 100 && si[si.length - 1].upper > 100 && si[si.length - 1].lower > 100);
