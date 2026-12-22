@@ -69,7 +69,8 @@ Write targets in the same convention so the numbers mean the same thing to both 
 
 1. Rotate Upper A → Lower A → Upper B → Lower B from `status.last_program_day`.
    For older digests, use the most recent regular program day in `recent_sessions`.
-   Quick Play (`quick: true`), strength check-ins (`checkIn: true`) and power practice
+   Builder sessions (`built: true`), Quick Play (`quick: true`), strength check-ins
+   (`checkIn: true`) and power practice
    leave the next regular day in place. Compare like with like. A deliberately easy
    set can lower an estimate. Check the previous regular workout before adjusting a
    load or calling a stall. A check-in uses familiar lifts for five reps with about

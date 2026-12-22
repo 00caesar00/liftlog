@@ -408,7 +408,7 @@ function startSession(plan) {
   if (db.active) return;
   const p = plan || db.plan || fallbackPlan();
   db.active = {
-    id: 's' + Date.now(), date: today(), day: p.day || 'Session', ...(p.quick ? { quick: true } : {}), ...(p.checkIn ? { checkIn:true } : {}), start: new Date().toISOString(), notes: '',
+    id: 's' + Date.now(), date: today(), day: p.day || 'Session', ...(p.quick ? { quick: true } : {}), ...(p.built ? { built:true, effort:p.effort } : {}), ...(p.checkIn ? { checkIn:true } : {}), start: new Date().toISOString(), notes: '',
     ex: (p.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', cue: e.cue || '', ...(e.changed ? {changed:true} : {}), rest: e.rest || undefined, sets: [] }))
   };
   uiState.open = {}; uiState.drafts = {}; saveUi();
@@ -439,7 +439,7 @@ function finishSession(auto) {
   const powerOnly = logged.every(e => exInfo(e.name,db).kind === 'power');
   if (powerOnly && !a.quick) { a.day = 'Power practice'; delete a.checkIn; }
   db.sessions.push(a); db.active = null; wake(false); stopRest(); uiState.drafts = {}; uiState.open = {}; saveUi();
-  if (!powerOnly && !a.quick && !a.checkIn && db.plan && db.plan.day === a.day) db.plan = null;
+  if (!powerOnly && !a.quick && !a.built && !a.checkIn && db.plan && db.plan.day === a.day) db.plan = null;
   save(true); render();
   if (auto) { toast('Closed ' + a.day + ' from ' + fmtDate(a.date) + ' at its last set'); syncNow(true); return; }
   window.scrollTo(0, 0);
@@ -702,6 +702,7 @@ function pickExerciseSheet(title, onPick, exclude, suggest) {
 function viewToday(root) {
   if (db.active) return viewActive(root);
   Momentum.week(root);
+  Momentum.builderButton(root);
   Studio.todayTools(root);
   const training = LiftTraining.snapshot(db);
   const plan = db.plan;
@@ -736,7 +737,7 @@ function viewToday(root) {
   Studio.checkCard(root, training.check, true);
 
   // handoff: paste (always) + ask the coach (when an API key is set)
-  const h = card(root, 'Load a plan');
+  const h = card(root, 'Coach plans · optional');
   const row = el('div', 'btnrow');
   row.appendChild(btn(plan ? '' : 'primary', 'Paste plan', pastePlan));
   h.appendChild(row);
@@ -772,7 +773,7 @@ function loadPlanText(v) {
 async function pastePlan() {
   try {
     const t = await navigator.clipboard.readText();
-    if (!loadPlanText(t)) toast('Clipboard has no plan. Copy the plan block in Claude first.');
+    if (!loadPlanText(t)) toast('Clipboard has no plan. Copy a plan block first.');
   } catch (e) { toast('Clipboard blocked. Use "Paste manually".'); }
 }
 
@@ -873,7 +874,7 @@ function exerciseMenu(a, ei) {
 function setEntry(e, lp, info, t) {
   const prev = (e.sets || [])[e.sets.length - 1];
   const quick = db.active.quick;
-  const pickWeight = quick || db.active.checkIn || e.changed;
+  const pickWeight = quick || db.active.checkIn || e.changed || (db.active.built && !e.target);
   const lastWork = lp && !pickWeight ? lp.E.work[lp.E.work.length - 1] : null;
   let w = prev ? prev.w : lastWork ? lastWork.w : 0, r = prev ? prev.r : lastWork ? lastWork.r : 8;
   let rir = prev && hasRir(prev) ? prev.rir : t.rir !== null ? t.rir : 2;
@@ -935,6 +936,7 @@ function viewSession(root, id) {
   const d = el('input'); d.type = 'date'; d.value = sess.date; d.onchange = () => { if (d.value) { sess.date = d.value; save(true); } };
   const day = el('input'); day.value = sess.day || ''; day.onchange = () => { sess.day = day.value.trim(); save(true); };
   h.appendChild(d); h.appendChild(day);
+  h.appendChild(WorkoutReview.button(sess));
   (sess.ex || []).forEach(e => {
     const E = readEntry(db, sess, e);
     const c = card(root, null);
@@ -1458,6 +1460,35 @@ function viewSettings(root) {
     c.appendChild(el('p', 'muted small', 'If the copies differ, download a full backup below before restoring. You can then import any missing workouts.'));
   }
 
+  if ('serviceWorker' in navigator) {
+    const release = card(root,'App updates');
+    const message = el('p','muted small','LiftLog · release 6 · on-device builder');
+    message.setAttribute('role','status');
+    const check = btn('','Check for updates',async () => {
+      check.disabled = true;
+      message.textContent = 'Checking for a newer version…';
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (!registration) throw Error();
+        await registration.update();
+        const worker = registration.installing;
+        if (worker) {
+          await new Promise(resolve => {
+            const finish = () => { clearTimeout(timeout); worker.removeEventListener('statechange',changed); resolve(); };
+            const timeout = setTimeout(finish,15000);
+            function changed() { if (['installed','activated','redundant'].includes(worker.state)) finish(); }
+            worker.addEventListener('statechange',changed); changed();
+          });
+          if (worker.state === 'redundant') throw Error();
+        }
+        message.textContent = registration.waiting ? 'Update ready. Finish your workout, close all LiftLog windows and reopen the app.' :
+          registration.installing ? 'Still downloading. Check again in a moment.' : 'No newer release found. This window is running release 6.';
+      } catch { message.textContent = 'Could not check for updates. Reopen LiftLog online and try again.'; }
+      finally { check.disabled = false; }
+    });
+    release.append(message,check);
+  }
+
   const preferences = card(root,'Training');
   Studio.frequency(preferences);
   const autoMix = el('input'); autoMix.type = 'checkbox'; autoMix.checked = db.settings.mix !== false;
@@ -1476,8 +1507,9 @@ function viewSettings(root) {
   tog('Open the full-screen timer after every set', 'bigTimer', 'Otherwise tap the timer bar to open it.');
   tm.appendChild(btn('', 'Try a 20 s rest now', () => { startRest(20, 'Test: lock the phone now'); toast('Timer started. Lock the phone to check.'); }));
 
+  WorkoutReview.settings(root);
   const k = card(root, 'Coach in the app (optional)');
-  k.appendChild(el('div', 'muted small', 'With a Claude API key, the Today tab gets an "Ask the coach" button that writes the plan straight into the app. Get a key at platform.claude.com. It is stored only on this phone.'));
+  k.appendChild(el('div', 'muted small', 'With a Claude API key, the Today tab gets an "Ask the coach" button that writes the plan straight into the app. Only use a Claude key here. Keep OpenAI keys on your private server.'));
   f(k, 'Claude API key', 'apiKey', 'password', 'sk-ant-…');
   f(k, 'Model', 'model', 'text', 'claude-sonnet-5');
 

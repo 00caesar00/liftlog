@@ -73,25 +73,25 @@ function request(path, options = {}) {
   bad = '';
   await lifecycle('install');
   const cacheName = [...stores.keys()][0];
-  assert.equal(stores.get(cacheName).size, 12);
+  assert.equal(stores.get(cacheName).size, 14);
   assert(!calls.some(url => url.includes('/data/')));
   assert(!calls.some(url => url.includes('/demos/')));
   await caches.open('other-app');
   await caches.open('liftlog-v3');
   await (await caches.open('liftlog-v3')).put(scope + 'app.js', {});
   await (await caches.open('liftlog-v2')).put('https://example.test/other/app.js', {});
-  await caches.open(cacheName.replace(/v5$/, 'v4'));
+  await caches.open(cacheName.replace(/v6$/, 'v5'));
   await caches.open(cacheName + ':demos');
-  await caches.open(cacheName.replace(/v5$/, 'v4') + ':demos');
+  await caches.open(cacheName.replace(/v6$/, 'v5') + ':demos');
   await lifecycle('activate');
   assert(claimed);
   assert(stores.has('other-app') && stores.has('liftlog-v2'));
-  assert(!stores.has('liftlog-v3') && !stores.has(cacheName.replace(/v5$/, 'v4')));
-  assert(stores.has(cacheName + ':demos') && !stores.has(cacheName.replace(/v5$/, 'v4') + ':demos'));
+  assert(!stores.has('liftlog-v3') && !stores.has(cacheName.replace(/v6$/, 'v5')));
+  assert(stores.has(cacheName + ':demos') && !stores.has(cacheName.replace(/v6$/, 'v5') + ':demos'));
   offline = true;
   assert.equal((await request('./?launch=1', { mode: 'navigate' })).url, scope + 'index.html');
   assert.equal((await request('index.html?launch=1', { mode: 'navigate' })).url, scope + 'index.html');
-  for (const file of ['core.js', 'app.js', 'insights.js', 'quick.js', 'momentum.css', 'momentum.js', 'form-cues.js', 'training.js', 'studio.js', 'icon.png', 'manifest.webmanifest']) {
+  for (const file of ['core.js', 'app.js', 'insights.js', 'quick.js', 'momentum.css', 'momentum.js', 'form-cues.js', 'training.js', 'studio.js', 'builder.js', 'review.js', 'icon.png', 'manifest.webmanifest']) {
     assert.equal((await request(file)).url, scope + file);
   }
   for (const path of ['data/program.json', 'data/sessions/2026.json', 'COACH.md', 'missing.js',

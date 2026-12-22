@@ -2,6 +2,26 @@
 .tool-row, .frequency, .jump-total { display:flex; align-items:center; gap:8px }
 .tool-row button { margin:0; flex:1; min-height:44px; font-size:14px; padding:9px 6px }
 .launches { margin:0 0 14px }
+button.build-launch { display:flex; align-items:center; gap:10px; width:100%; min-height:50px; padding:11px 14px; margin:0 0 8px; font-size:16px; font-weight:700; color:var(--fg); background:#242b37; border-color:#3b465b; border-radius:14px }
+.build-launch span,.build-launch svg { color:#c2d3ff }
+.build-launch span { font-weight:550; margin-left:auto; font-size:13px }
+.sheet.builder { padding-bottom:0 }
+.builder p { margin:4px 0 12px }
+.builder .choice { margin:6px 0 }
+.builder .choice button { line-height:1.1; padding:12px 2px }
+.builder .choice [aria-pressed=true] { color:#131e32; background:#bfd1fe; font-weight:700 }
+.build-preview { margin-top:12px }
+.build-preview .moves { margin:0 }
+.build-preview .move { gap:10px; font-size:15px }
+.build-preview .move-description { flex:1 }
+.build-preview .tiny { min-height:40px; padding:8px }
+.builder .build-start { position:sticky; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:10px 0 calc(14px + env(safe-area-inset-bottom)); text-align:center }
+button.review-button { margin:8px 0; width:100%; display:flex; justify-content:space-between; align-items:center; padding:14px 16px; color:#c2d3ff; background:#242b37; border:1px solid #3b465b; font-size:16px }
+.review-sheet textarea { min-height:172px; font-size:16px; line-height:1.5 }
+.review-answer { white-space:pre-wrap; overflow-wrap:anywhere }
+.review-sheet p { margin:10px 0 }
+.review-sheet details { margin-top:16px }
+@media(max-width:354px) { button.build-launch { padding:10px; gap:6px; font-size:15px } .build-launch span { font-size:12px } .builder .choice button { font-size:13px } }
 .launches button { display:flex; align-items:center; justify-content:center; gap:9px; background:var(--card); border-radius:14px }
 .launches span,.library-row span { color:var(--accent); font-size:20px; line-height:1 }
 .launches button:last-child span { color:var(--accent2) }

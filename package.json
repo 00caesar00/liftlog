@@ -1,6 +1,6 @@
 {
   "name": "liftlog",
   "private": true,
-  "scripts": { "test": "node test.js && node test-quick.js && node test-insights.js && node test-training.js && node test-demos.js && node test-sw.js && node test-sync.js && node test-ui.js" },
+  "scripts": { "test": "node test.js && node test-quick.js && node test-insights.js && node test-training.js && node test-builder.js && node test-review.mjs && node test-demos.js && node test-sw.js && node test-sync.js && node test-ui.js" },
   "devDependencies": { "jsdom": "^24.0.0" }
 }

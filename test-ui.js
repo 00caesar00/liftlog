@@ -86,7 +86,7 @@ w.localStorage.setItem('liftlog.db.v1', JSON.stringify({
   profile: logV1.profile, program: logV1.program, sessions: logV1.sessions, active: null, plan: null,
   bodyweight: [], coachNotes: logV1.coachNotes, dirty: false, lastSync: '2026-08-27T21:52:18Z'
 }));
-for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
+for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'builder.js', 'review.js', 'momentum.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
 w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
 
 let pass = 0, fail = 0;
@@ -393,6 +393,54 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   const freq = $$('.frequency select')[0]; freq.value = '0'; freq.dispatchEvent(new w.Event('change'));
   ok('on-demand mode retains manual check-ins', !!byText('.check-card','On demand') && !!$$('.check-card .action')[0]);
 
+  console.log('\non-device builder and feedback');
+  w.eval('go("today")');
+  click($$('.build-launch')[0]);
+  click(byText('.builder button','Upper')); click(byText('.builder button','Dumbbells'));
+  click(byText('.builder button','Easy')); click(byText('.builder button','20 min'));
+  const preview = () => $$('.builder .move strong').map(x=>x.textContent);
+  const beforeSwap = preview();
+  click($$('.builder .tiny')[0]);
+  ok('one preview swap leaves other exercises alone', beforeSwap.filter((name,i)=>name!==preview()[i]).length === 1);
+  const afterSwap = preview().join(',');
+  click($$('.builder .guide-btn')[0]); click(byText('.sheet button','Back'));
+  ok('form guidance preserves the custom mix', preview().join(',') === afterSwap);
+  click(byText('.builder button','Start workout'));
+  ok('custom session uses requested equipment, effort and a blank load',
+     w.eval('db.active.built && db.active.effort === "easy" && db.active.ex.every(e=>C.exInfo(e.name,db).load==="dumbbell")') && $$('.sval')[0].value === '');
+  checkSet(15);
+  w.eval('db.active.notes="omit-this-note"');
+  click(byText('button','Finish session'));
+  ok('builder retains existing coach plan and rotation', extendedPlan === w.eval('JSON.stringify(db.plan)') && nextDay === w.eval('fallbackPlan().day'));
+  click(byText('.sheet button','Review workout'));
+  const reviewInput = $$('.review-sheet textarea')[0];
+  ok('review uses logged work and excludes notes and keys', reviewInput.value.includes('15×') && !/omit-this-note|sk-test/.test(reviewInput.value));
+  ok('no server controls or external model calls by default', !byText('.review-sheet','Send preview') && claudeCalls.length===1);
+  reviewInput.value='Edited by user'; click(byText('.sheet button','Copy review')); await tick();
+  ok('copy uses the exact edited preview', clip === 'Edited by user');
+  click(byText('.sheet button','Close'));
+  w.eval('go("settings")');
+  const addr=w.document.querySelector('input[aria-label="Private feedback endpoint"]');
+  addr.value='https://example.test/review'; click(byText('button','Save address'));
+  w.eval('go("session:"+db.sessions.at(-1).id)');
+  click(byText('button','Review workout'));
+  const apiCalls=[];
+  w.fetch=async(url,args)=>{apiCalls.push({url,args});return resp(200,{feedback:'Sample reply'});};
+  const access=$$('.review-sheet input')[0];
+  access.value='sk-'+'a'.repeat(40);
+  click(byText('.sheet button','Send preview')); await tick();
+  ok('rejects an OpenAI key as the access code', apiCalls.length===0);
+  access.value='a'.repeat(40);
+  $$('.review-sheet textarea')[0].value='Selected sets only';
+  click(byText('.sheet button','Send preview')); await tick();
+  ok('private feedback uses one request, only the edited text and no cookies', apiCalls.length===1 &&
+    apiCalls[0].url===addr.value && apiCalls[0].args.credentials==='omit' && apiCalls[0].args.redirect==='error' &&
+    apiCalls[0].args.body===JSON.stringify({text:'Selected sets only'}));
+  ok('feedback is transient and access code is cleared', !!byText('.review-answer','Sample reply') &&
+     !access.value && !/Sample reply|a{40}/.test(w.localStorage.getItem('liftlog.db')));
+  w.fetch=fakeFetch;
+  click(byText('.sheet button','Close'));
+
   console.log('\nreload mid-session (iOS dropping the app)');
   w.eval(`db.active = { id:'s10', date: LiftCore.today(), day:'Upper A', start:new Date().toISOString(), notes:'', ex:[{ name:'Lat Pulldown', target:'3x10-12 @1RIR 120lb rest 120', sets:[] }] }; save(true); go('today');`);
   vals = $$('.sval'); vals[0].value = '115'; vals[0].dispatchEvent(new w.Event('input'));
@@ -401,7 +449,7 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   w2.fetch = fakeFetch; w2.scrollTo = () => {}; Object.defineProperty(w2, 'crypto', { value: nodeCrypto.webcrypto }); w2.TextEncoder = TextEncoder; w2.TextDecoder = TextDecoder;
   Object.keys(store).forEach(k => w2.localStorage.setItem(k, store[k]));
   w2.eval('var u = JSON.parse(localStorage.getItem("liftlog.ui")); u.rest = { end: Date.now() + 90000, total: 120, sub: "Next: Lat Pulldown, set 1 of 3" }; localStorage.setItem("liftlog.ui", JSON.stringify(u));');
-  for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
+  for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'builder.js', 'review.js', 'momentum.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
   w2.document.dispatchEvent(new w2.Event('DOMContentLoaded'));
   ok('half-entered weight is back after a reload', w2.document.querySelector('.sval').value === '115');
   ok('rest timer still running after a reload', w2.document.querySelector('#rest').classList.contains('show') && /^1:(2|3)\d$/.test(w2.document.querySelector('#restTime').textContent));
