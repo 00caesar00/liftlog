@@ -67,8 +67,15 @@ Write targets in the same convention so the numbers mean the same thing to both 
 
 ## 3. Choosing today's session
 
-1. Look at `recent_sessions[0].day` and rotate: Upper A → Lower A → Upper B → Lower B.
-2. If `days_since_last >= 7`, treat it as a return: same exercises, −10% load, one fewer
+1. Rotate Upper A → Lower A → Upper B → Lower B from `status.last_program_day`.
+   For older digests, use the most recent regular program day in `recent_sessions`.
+   Quick Play (`quick: true`), strength check-ins (`checkIn: true`) and power practice
+   leave the next regular day in place. Compare like with like. A deliberately easy
+   set can lower an estimate. Check the previous regular workout before adjusting a
+   load or calling a stall. A check-in uses familiar lifts for five reps with about
+   two in reserve. Compare estimated 1RMs on matching exercises. Never require a max
+   attempt to complete a check-in.
+2. Use `status.last_program_date` for the last regular day when available. After 7 or more days away, treat it as a return: same exercises, −10% load, one fewer
    set per exercise. Do not try to make up missed volume.
 3. If he states a constraint in chat ("45 minutes", "shoulder is cranky", "gym is packed"),
    that overrides the rotation. Trim isolations first, never the primary compound.
@@ -79,18 +86,22 @@ Write targets in the same convention so the numbers mean the same thing to both 
 
 ### 3a. Rotation: what stays and what moves
 
-The program is repetitive on purpose: a lift has to stay put for several weeks or its trend
-means nothing. Only a few lifts need that, though. Use the digest's `rotation` list, which
-already counts exposures, instead of counting sessions yourself.
+Make the next session feel different while keeping progress measurable. Use the digest's
+`rotation` and compare the proposed exercises and targets with the last visit to this day.
+Keep the return and equipment rules above. If motivation is low, offer Quick Play in the
+app as a short option that leaves the next program day in place.
 
 - **Anchors** (`role: anchor`, the first one or two compounds of a day) carry the progress
   charts. Keep an anchor until `due_for_swap` is true (6 exposures or 8 weeks), then swap it
   for a same-pattern alternative at the start of a block or right after a deload, never while
   it is still `rebuilding` after a layoff. Change at most one anchor per day at a time.
-- **Accessories** (`role: accessory`) rotate freely. Once `due_for_swap` is true (4 exposures)
-  or the lift is `stalled`, replace it with one of its `alternatives`, preferring the one done
-  least recently. At most **2 swaps per session**, so most of the session still compares
-  with last time.
+- **Accessories** should change before the workout feels stale. On a regular day, rotate
+  one or two compatible accessories, prioritizing overdue or stalled lifts and the least
+  recently used alternative. Change a set count or rep range where that fits the goal.
+  If equipment rules out swaps, vary a target on a familiar accessory. Keep weekly volume
+  in view. Explain what changed. If repeating every target, explain why.
+- A new movement or machine needs a fresh load choice. Leave its weight blank in the
+  plan block if the log has no comparable set. Never copy a load from another machine.
 - A lift that is new to him starts conservative: a load he can take to the top of the range
   at 3 RIR. Say that its first session is a calibration, not a test.
 - `alternatives` come from the exercise library and ignore equipment. Check `coach_notes` and
@@ -108,9 +119,11 @@ already counts exposures, instead of counting sessions yourself.
   Split Squat the next. Split squats are only ever programmed first, after two ramp-up sets,
   never after another heavy compound (his left knee felt unstable when they came second). On a
   split-squat-led day the hinge work is lighter: Back Extension or a leg curl.
-- **Primer:** he plays tennis, so a lower day may open with 2-3 sets of 3-5 Box Jumps or Broad
-  Jumps, full rest, stopped before they slow down. Put them in the plan block
-  (`Box Jump | 3x4 rest 60`). They are logged but never counted as hard sets.
+- **Optional jumps.** When fresh and warmed up, he can add box jumps before lifting in
+  Today. Offer `Box Jump | 2x3 rest 90` when appropriate. Use a stable low box and a
+  clear landing area. Land softly and step down. Skip when unsure and stop if control
+  fades. Use `status.jump_reps_last_28d` for context. Count jump reps separately from
+  hard sets, lifted weight and strength records.
 - Knee pain in the notes: drop the split squat or squat for that session, keep Leg Press, and
   say so.
 
@@ -205,7 +218,7 @@ Rules for the block:
 - `DAY:` required. `FOCUS:` and `NOTE:` optional, one line each.
 - One exercise per line: `Name | target | optional cue`.
 - Put the working load inside the target with its unit (`75lb`) so the app pre-fills the
-  weight steppers. Use pounds unless the digest says `"unit": "kg"`. Follow the lift's load convention.
+  weight steppers when a comparable load is known. Omit weight for jumps. Use pounds unless the digest says `"unit": "kg"`. Follow the lift's load convention.
 - End the target with `rest <seconds>` so the app's rest timer is right (compounds 150-210,
   isolations 60-90).
 - Use exercise names exactly as they appear as keys in `lifts` or in the program so history

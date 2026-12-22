@@ -129,6 +129,10 @@ eq('RDL 135 warm-up excluded from working sets', rdl[1].work, 4);
 const d = C.buildDigest(m, '2026-08-27');
 eq('digest schema', d.schema, 'liftlog/3');
 eq('28-day session count', d.status.sessions_last_28d, 8);
+const edge = C.buildDigest({ ...m, sessions: ['2026-08-01','2026-08-02','2026-08-29','2026-08-30'].map((date,i) =>
+  ({ date, id: 'edge' + i, day: i === 2 ? 'Extra' : 'Upper A', quick: i === 2, ex: [] })) }, '2026-08-29');
+eq('28 calendar days exclude day 29 and tomorrow', edge.status.sessions_last_28d, 2);
+eq('extra training is counted separately', edge.status.quick_sessions_last_28d, 1);
 ok('every muscle-credited set counts (no unknown names)', Object.keys(d.lifts).every(n => C.exInfo(n, m).known));
 ok('lift series present', d.lifts['Leg Press'].series.length === 3);
 ok('stall flag is boolean', typeof d.lifts['Chest-Supported Row'].stalled === 'boolean');
@@ -146,8 +150,18 @@ ok('recent 26 weeks kept per session', d2.lifts['Leg Press'].series.length <= 27
 ok('older months summarised', d2.lifts['Leg Press'].monthly_best_older.length >= 6);
 
 console.log('\nanalytics on the real 26-session log');
-const real = C.migrate(C.fromRepoFiles(JSON.parse(fs.readFileSync(path.join(__dirname, 'data/meta.json'), 'utf8')), [JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions/2026.json'), 'utf8'))]));
-const REF = '2026-11-15';
+// Use the frozen v1 metadata and the sessions on record at this checkpoint.
+const REF = '2026-11-11';
+const year = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions/2026.json'), 'utf8'));
+const real = { ...m, sessions: year.sessions.filter(s => s.date <= REF) };
+const liveMeta = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/meta.json'), 'utf8'));
+const years = liveMeta.years.map(y => JSON.parse(fs.readFileSync(path.join(__dirname, 'data/sessions', y + '.json'), 'utf8')));
+const rebuilt = C.repoFiles(C.migrate(C.fromRepoFiles(liveMeta, years)));
+ok('every existing workout survives a full read and write', years.every(y => {
+  const roundTrip = JSON.parse(rebuilt['data/sessions/' + y.year + '.json']);
+  return JSON.stringify(roundTrip.sessions) === JSON.stringify(y.sessions.slice().sort(C.byDateAsc));
+}));
+eq('analytics checkpoint', real.sessions.length, 26);
 eq('e1RM sees reps above 12 now', [C.e1rm(20, 12), C.e1rm(20, 15)], [28, 30]);
 eq('week starts on Monday', [C.weekStart('2026-11-15'), C.weekStart('2026-11-09')], ['2026-11-09', '2026-11-09']);
 eq('three breaks of 10+ days found', C.layoffs(real).map(x => x.days), [13, 25, 18]);
@@ -156,7 +170,9 @@ const wk = C.weeklyStats(real, 16, REF);
 eq('16 weeks, oldest first', [wk.length, wk[15].start], [16, '2026-11-09']);
 eq('weekly session counts add up', wk.reduce((n, x) => n + x.sessions, 0), real.sessions.filter(x => x.date >= wk[0].start).length);
 eq('this week: 3 sessions', wk[15].sessions, 3);
-ok('weekly muscle sets match the 28-day figure', (() => { const four = C.weeklyStats(real, 4, '2026-11-11'), h = C.hardSetsByMuscle(real.sessions.filter(x => x.date >= four[0].start), real);
+const extended = { ...real, sessions: real.sessions.concat([{ date: '2026-11-15', ex: [] }, { date: '2026-11-16', ex: [] }]) };
+eq('Sunday closes the week and Monday opens the next', C.weeklyStats(extended, 2, '2026-11-16').map(w => w.sessions), [4, 1]);
+ok('weekly muscle sets match the 28-day figure', (() => { const four = C.weeklyStats(real, 4, REF), h = C.hardSetsByMuscle(real.sessions.filter(x => x.date >= four[0].start), real);
   return C.MUSCLES.every(m => Math.abs(four.reduce((n, x) => n + x.m[m], 0) - h[m]) < 0.2); })());
 const rs = C.liftSeries(real), si = C.strengthIndex(real, rs);
 ok('strength index starts at 100 and has upper and lower', si[0].all === 100 && si[si.length - 1].upper > 100 && si[si.length - 1].lower > 100);
@@ -180,8 +196,53 @@ const rd = C.buildDigest(real, REF);
 ok('digest carries consistency, index, PRs and rotation', rd.consistency.layoffs_10d_plus.length === 3 && rd.strength_index.now > 100 && rd.recent_prs.length > 0 && rd.rotation.length > 10);
 ok('digest lifts carry status and percent of best', Object.values(rd.lifts).every(l => typeof l.status === 'string' && typeof l.pct_of_best === 'number'));
 ok('digest stays compact', JSON.stringify(rd).length < 38000);
-ok('jumps are never scored as hard sets', (() => { const j = { sessions: [{ id: 'j', date: '2026-11-14', day: 'Lower A', ex: [{ name: 'Box Jump', sets: [{ w: 0, r: 5 }, { w: 0, r: 5 }] }] }] };
-  const h = C.hardSetsByMuscle(j.sessions, j); return C.MUSCLES.every(m => h[m] === 0) && C.strengthIndex(j).length === 0; })());
+console.log('\npower work and strength check-ins');
+const powerEntries = [
+  { name: 'Box Jump', sets: [{ w: 0, r: 4 }, { w: 24, r: 5, t: 'n' }, { w: 0, r: 3, t: 'w' }, { w: 0, r: 0 }] },
+  { name: 'Broad Jump', sets: [{ w: 0, r: 5 }, { w: 0, r: -4 }, { w: 0, r: '3' }] },
+  { name: 'Medicine Ball Slam', sets: [{ w: 10, r: 12 }] }
+];
+const power = { id: 'power', date: '2026-03-25', day: 'Power', ex: powerEntries };
+const powerDb = {
+  settings: { unit: 'lb' }, bodyweight: [{ date: '2026-03-25', w: 180 }],
+  exercises: { 'Box Jump': { m: { quad: 1 } }, 'Broad Jump': { pattern: 'vertical pull' } },
+  active: { ...power, day: 'Assessment', checkIn: true },
+  program: { days: [{ day: 'Upper A' }, { day: 'Lower A' }, { day: 'Upper B' }] },
+  sessions: flat.concat([
+    ...Array.from({ length: 12 }, (_, i) => ({ ...power, id: 'p' + i, date: C.addDays(power.date, i) })),
+    { ...power, id: 'before28', date: '2026-03-09' },
+    { ...power, id: 'check', date: '2026-04-06', day: 'Lower A', checkIn: true, ex: [
+      ...powerEntries, { name: 'Leg Press', sets: [{ w: 100, r: 6 }] }
+    ] },
+    { ...power, id: 'quick', date: '2026-04-06', start: '2026-04-06T16:00:00', day: 'Upper B', quick: true }
+  ])
+};
+const powerEntry = C.readEntry(powerDb, power, powerEntries[0]);
+eq('raw power sets keep their reps and warm-up flags with zero e1RM', powerEntry.sets.map(s => [s.r, s.warm, s.e1]),
+  [[4, false, 0], [5, false, 0], [3, true, 0], [0, false, 0]]);
+eq('power does not have a best set or count as working sets', [powerEntry.top, powerEntry.best, powerEntry.work.length], [null, 0, 0]);
+eq('weighted and unweighted power have zero lifting volume', C.sessionVolume(power, powerDb), 0);
+ok('power does not count as hard sets even with muscle metadata', Object.values(C.hardSetsByMuscle([power], powerDb)).every(n => n === 0));
+const powerWeek = C.weeklyStats({ ...powerDb, sessions: [power] }, 1, power.date)[0];
+eq('power keeps weekly activity without adding lift sets', [powerWeek.sessions, powerWeek.sets], [1, 0]);
+const onlyPower = { ...powerDb, sessions: [power] };
+eq('power-only log has no lifting block, lift series, or strength index', [C.blockStart(onlyPower), C.liftSeries(onlyPower), C.strengthIndex(onlyPower)], [null, {}, []]);
+const powerDigest = C.buildDigest(powerDb, '2026-04-06');
+eq('power-only sessions do not add strength points or displace rotation entries', C.strengthIndex(powerDb).map(p => p.date),
+  flat.map(s => s.date).concat('2026-04-06'));
+eq('power days do not hold the lifting block open', C.blockStart(powerDb), '2026-04-06');
+ok('power days and alternatives do not affect lift rotation', C.rotation(powerDb, '2026-04-06')
+  .some(r => r.name === 'Lat Pulldown' && r.run === 6 && r.alternatives.every(a => a.name !== 'Broad Jump')));
+eq('power does not enter the per-lift digest or PR feed', Object.keys(powerDigest.lifts), ['Lat Pulldown', 'Leg Press']);
+ok('record PRs from lifts only', C.prFeed(powerDb).every(p => p.name === 'Lat Pulldown'));
+eq('28-day jump tally includes positive working jumps only', powerDigest.status.jump_reps_last_28d, 196);
+eq('check-in lift data and activity are retained', [powerDigest.status.sessions_last_28d, powerDigest.lifts['Leg Press'].sessions], [18, 1]);
+eq('quick workouts and check-ins do not advance regular program status',
+  [powerDigest.status.last_program_day, powerDigest.status.last_program_date], ['Upper A', flat.at(-1).date]);
+ok('check-in flags and raw power sets remain in digest activity', powerDigest.in_progress.checkIn === true &&
+  powerDigest.recent_sessions.some(s => s.checkIn === true && s.ex.find(e => e.name === 'Box Jump').sets.length === 4));
+const persistedCheckIn = JSON.parse(C.repoFiles(powerDb)['data/sessions/2026.json']).sessions.find(s => s.id === 'check');
+ok('power sets and check-in flag survive persistence', persistedCheckIn.checkIn && persistedCheckIn.ex[0].sets.length === 4);
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

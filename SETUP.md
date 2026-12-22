@@ -5,15 +5,36 @@ that is phone-only. If you truly have no computer, see the fallback at the botto
 
 ---
 
+## Updating an existing LiftLog installation
+
+1. Finish any active workout. Save a **Settings → Data → Download full backup** copy from
+   each phone. Sync your current installation before upgrading if your copies agree.
+2. Deploy the application files together, including `quick.js`, `insights.js`,
+   `momentum.js`, `momentum.css`, `training.js`, `form-cues.js`, `studio.js`, `sw.js`
+   and the entire `demos/` directory. Leave the entire `data/` folder intact.
+   The current v2 layout stays in use. Optional flags identify new quick workouts
+   (`quick`) and check-ins (`checkIn`). Training preferences stay on each device.
+3. Open the app online, close all open LiftLog windows and reopen. Look for Form library
+   on Today. Open any demos you want available offline. Check History on each device before starting another workout.
+4. If sync reports different copies, download a fresh backup and check the remote log.
+   **Restore from GitHub** loads one version of the remote log. **Import missing workouts**
+   adds completed sessions from your backup whose IDs are missing. You can also use
+   **Recover missing workouts from last restore**. Different edits to an existing ID
+   need your review. Keep both backups until you've checked everything.
+
+If you see **Saving paused**, another window may have updated the log or device storage
+may be full. Download this window's copy before reloading. Keep any active workout in
+the backup until you have checked the most recent copy. Import recovers completed
+sessions only. A full backup excludes the GitHub token and coach API key.
+
 ## 1. Create the repo
 
 1. Go to **github.com/new**.
 2. Name it something plain: `liftlog`.
-3. Set it **Public**. This is required: Claude reads your data over a plain URL and cannot
-   send an auth header. The repo will contain sets, reps and dates, plus your DXA baseline.
-   If you'd rather not publish the body-composition numbers, delete the `baseline_dxa` and
-   `target` blocks from `data/index.json` and paste them into your Claude project
-   instructions instead.
+3. The public URL workflow below exposes your workout history, notes and profile to
+   anyone who knows the repository address. The app regenerates the digest on sync.
+   Editing just the digest will not keep those fields private. Choose a private data
+   repository if you only need authenticated sync and can host the app separately.
 4. Create it. Don't add a README.
 
 ## 2. Upload the files
@@ -25,6 +46,10 @@ On the empty repo page choose **uploading an existing file**, then drag in the c
 index.html                 the app shell
 core.js                    data logic (catalog, digest, migrations)
 app.js                     UI and sync
+quick.js  insights.js       short workouts and analytics
+momentum.js  momentum.css   Today, recap and Progress
+training.js  studio.js      varied sessions, check-ins and form guidance
+form-cues.js  demos/        written cues and video clips
 sw.js                      offline cache
 manifest.webmanifest       makes it installable
 icon.png
@@ -33,7 +58,7 @@ PROJECT-INSTRUCTIONS.md    paste into your Claude project
 SETUP.md  README.md
 data/program.json          your 4-day template
 (data/meta.json, data/sessions/, data/index.json are written by the app on first sync)
-test.js  test-ui.js  package.json     optional, only if you ever want to run the tests
+test.js  test-*.js  package*.json    optional files for local tests
 ```
 
 Commit to `main`.
@@ -118,7 +143,7 @@ progress checks.
 
 ## Upgrading from v1
 
-1. On github.com, upload the new `index.html`, `core.js`, `app.js`, `sw.js`, `COACH.md`,
+1. Include the additional files in the update instructions above. On github.com, upload the new `index.html`, `core.js`, `app.js`, `sw.js`, `COACH.md`,
    `README.md`, `SETUP.md`, `test.js`, `test-ui.js`, `package.json`. Do **not** upload anything
    into `data/`; the app owns those files.
 2. Wait a minute for Pages to redeploy, then open LiftLog on the phone with signal. Close and
@@ -133,7 +158,7 @@ progress checks.
 
 ## Upgrading from v2 to v3
 
-1. On github.com: **Add file → Upload files**, drop in `index.html`, `core.js`, `app.js`, `sw.js`,
+1. Include the additional files in the update instructions above. On github.com: **Add file → Upload files**, drop in `index.html`, `core.js`, `app.js`, `sw.js`,
    `COACH.md`, `README.md`, `SETUP.md`, `test.js`, `test-ui.js`, and commit to `main`. Do **not**
    upload anything into `data/`; the app owns those files.
 2. Wait a minute for Pages, then open LiftLog with signal. Close and reopen it once: the first

@@ -18,7 +18,7 @@ function putTree(entries) { const id = 't' + (++gh.n); gh.trees[id] = entries; r
 function blob(text) { const s = gitSha(text); gh.blobs[s] = text; return s; }
 gh.trees.t0 = ['COACH.md', 'data/program.json', 'data/index.json'].map(p => ({ path: p, type: 'blob', mode: '100644', sha: blob(read(p)) }))
   .concat([{ path: 'data/log.json', type: 'blob', mode: '100644', sha: blob(logV1Text) }]);
-const repoFile = p => { const e = gh.trees[gh.commits[gh.head].tree].find(x => x.path === p); return e ? gh.blobs[e.sha] : null; };
+const repoFile = (p, head = gh.head) => { const e = gh.trees[gh.commits[head].tree].find(x => x.path === p); return e ? gh.blobs[e.sha] : null; };
 function webEdit(p, text) {            // simulate an edit in GitHub's web editor
   const entries = gh.trees[gh.commits[gh.head].tree].filter(x => x.path !== p).concat([{ path: p, type: 'blob', mode: '100644', sha: blob(text) }]);
   const c = 'c' + (++gh.n); gh.commits[c] = { tree: putTree(entries), parent: gh.head, message: 'web edit' }; gh.head = c;
@@ -56,13 +56,23 @@ async function fakeFetch(url, opts) {
     if (gh.commits[body.sha].parent !== gh.head) return resp(422, { message: 'not a fast forward' });
     gh.head = body.sha; return resp(200, {});
   }
-  if (m === 'GET' && p.startsWith('/contents/')) { const t = repoFile(decodeURIComponent(p.slice(10))); return t === null ? resp(404, {}) : resp(200, t); }
+  if (m === 'GET' && p.startsWith('/contents/')) { const ref = u.searchParams.get('ref'); const t = repoFile(decodeURIComponent(p.slice(10)), ref && ref !== 'main' ? ref : gh.head); return t === null ? resp(404, {}) : resp(200, t); }
   return resp(404, { message: 'unhandled ' + m + ' ' + p });
 }
 
 /* ---- boot the app on a phone that still has v1 data ---- */
 const html = read('index.html');
-const dom = new JSDOM(html, { runScripts: 'dangerously', url: 'https://x.github.io/liftlog/', pretendToBeVisual: true });
+// Keep the simulated phone on the fixture calendar while timers still advance.
+const offset = new Date('2026-11-15T12:00:00').getTime() - Date.now();
+function phone() {
+  const dom = new JSDOM(html, { runScripts: 'dangerously', url: 'https://x.github.io/liftlog/', pretendToBeVisual: true });
+  dom.window.Date = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [Date.now() + offset])); }
+    static now() { return Date.now() + offset; }
+  };
+  return dom;
+}
+const dom = phone();
 const w = dom.window;
 w.fetch = fakeFetch;
 Object.defineProperty(w, 'crypto', { value: nodeCrypto.webcrypto });
@@ -76,7 +86,7 @@ w.localStorage.setItem('liftlog.db.v1', JSON.stringify({
   profile: logV1.profile, program: logV1.program, sessions: logV1.sessions, active: null, plan: null,
   bodyweight: [], coachNotes: logV1.coachNotes, dirty: false, lastSync: '2026-08-27T21:52:18Z'
 }));
-for (const f of ['core.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
+for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const s = w.document.createElement('script'); s.textContent = read(f); w.document.body.appendChild(s); }
 w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
 
 let pass = 0, fail = 0;
@@ -142,7 +152,7 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   ok('reps survive a redraw', $$('.sval')[1].value === '9');
   ok('draft stored on the phone', JSON.parse(w.localStorage.getItem('liftlog.ui')).drafts[w.eval('db.active.id') + '|Overhead Press'].w === 82.5);
   ok('draft is not synced', !JSON.stringify(w.eval('LiftCore.repoFiles(db)')).includes('drafts'));
-  ok('rest timer stored as a timestamp', JSON.parse(w.localStorage.getItem('liftlog.ui')).rest.end > Date.now());
+  ok('rest timer stored as a timestamp', JSON.parse(w.localStorage.getItem('liftlog.ui')).rest.end > w.Date.now());
   ok('place remembered for a reload', JSON.parse(w.localStorage.getItem('liftlog.ui')).where.route === 'today');
   click(w.document.querySelector('#rest'));
   ok('tap opens the full-screen timer', w.document.querySelector('#restFull').classList.contains('show') && w.document.querySelector('#rfSub').textContent.includes('Overhead Press'));
@@ -176,6 +186,8 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   click(byText('button', 'Finish & sync'));
   await tick(200);
   ok('session stored', w.eval('db.sessions.length') === 11);
+  ok('session recap appears', !!byText('.sheet button', 'See progress'));
+  click(byText('.sheet button','Done'));
   ok('sync clean', w.eval('db.dirty') === false);
   ok('one new commit', gh.commits[gh.head].parent === before);
   ok('commit message names the session', /^session: /.test(gh.commits[gh.head].message));
@@ -201,7 +213,13 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   console.log('\nrestore on a fresh phone');
   w.eval('db.sessions = []; db.dirty = false; save();');
   const headBefore = gh.head;
-  ok('empty phone refuses to sync over history', (await w.eval('syncNow(true)')) === false && gh.head === headBefore);
+  const report = w.console.error;
+  let refused;
+  try {
+    w.console.error = error => { refused = error; };
+    ok('empty phone refuses to sync over history', (await w.eval('syncNow(true)')) === false && gh.head === headBefore);
+  } finally { w.console.error = report; }
+  ok('explains the restore safeguard', refused?.message.includes('no sessions'));
   await w.eval('restoreFromGitHub()');
   ok('11 sessions restored', w.eval('db.sessions.length') === 11);
   ok('notes restored', w.eval('db.coachNotes').includes('Left knee'));
@@ -277,15 +295,113 @@ const $$ = s => [...w.document.querySelectorAll(s)];
   ok('format version shown', txt().includes('Data format v2'));
   ok('timer options listed', txt().includes('Show the timer on the lock screen') && txt().includes('full-screen timer'));
 
+  console.log('\nQuick play, program rotation and activity calendar');
+  w.eval('db.settings.token = ""; db.active = null; go("today")');
+  const coachPlan = w.eval('JSON.stringify(db.plan)');
+  const nextDay = w.eval('fallbackPlan().day');
+  click(byText('.play button', '15 min')); click(byText('.play button', 'Pick a workout'));
+  ok('duration carries into quick play', $$('.sheet .move').length === 3);
+  click(byText('.sheet button', 'Upper'));
+  const firstPick = w.document.querySelector('.sheet h2').textContent;
+  click(byText('.sheet button', 'Shuffle workout'));
+  ok('shuffle changes the workout', firstPick !== w.document.querySelector('.sheet h2').textContent);
+  click(byText('.sheet button', '8 min'));
+  click(byText('.sheet button', 'Start ·'));
+  ok('starts a two-exercise quick play', w.eval('db.active.quick && db.active.ex.length === 2'));
+  ok('no prescribed weight, low reps, four in reserve', $$('.sval').slice(0,3).map(x => x.value).join('|') === '|8|4');
+  click($$('.logbtn')[0]);
+  ok('blank weight does not record a set', w.eval('db.active.ex[0].sets.length') === 0);
+  const weight = $$('.sval')[0]; weight.value = '15'; weight.dispatchEvent(new w.Event('change'));
+  click($$('.logbtn')[0]); click(byText('button','Finish session'));
+  ok('finishing early counts', w.eval('db.sessions.at(-1).quick && db.sessions.at(-1).ex.length === 1'));
+  ok('coach plan preserved', coachPlan === w.eval('JSON.stringify(db.plan)'));
+  ok('regular rotation preserved', nextDay === w.eval('fallbackPlan().day'));
+  ok('quick status survives repo round trip', w.eval(`JSON.parse(C.repoFiles(db)['data/sessions/2026.json']).sessions.some(s => s.quick)`));
+  ok('digest flags the quick session', w.eval('C.buildDigest(db).recent_sessions.some(s => s.quick)'));
+  click(byText('.sheet button','See progress'));
+  ok('default comparison spans 28 days', $$('.daygrid button').length === 28);
+  click(byText('.insights .choice button','84d'));
+  ok('activity calendar expands', $$('.daygrid button').length === 84);
+  click($$('.pager button')[0]);
+  ok('previous period selectable', !!byText('.insights button','Back to today'));
+  click(byText('.insights button','Back to today'));
+  click($$('.daygrid button').at(-1));
+  ok('multiple sessions on a day can be inspected', $$('.day-detail button').length >= 2);
+  click($$('.day-detail button')[0]);
+  ok('opens session from calendar', w.eval('route.startsWith("session:")'));
+
+  console.log('\nForm guidance, power practice and repeatable check-ins');
+  w.eval('db.settings.checkEvery = 4; go("today")');
+  const beforeJumps = w.eval('Studio.check().since');
+  ok('guidance loads only on demand', !$$('video').length);
+  click(byText('.launches button','Form library'));
+  const query = $$('.sheet input')[0];
+  query.value = 'box jump'; query.dispatchEvent(new w.Event('input'));
+  ok('filtered library matches one movement', $$('.library-row').length === 1);
+  click($$('.library-row')[0]); await tick();
+  ok('missing clip still provides the correct offline cues', $$('.cue-step').length === 3 &&
+    !!byText('.cue-step','Step down') && !!byText('.film-tools','unavailable'));
+  click(byText('.sheet button','Back'));
+  ok('back retains the search', $$('.sheet input')[0].value === 'box jump');
+  click(byText('.sheet button','Close'));
+  click(byText('.launches button','Box jumps'));
+  click(byText('.sheet button','Start jumps only'));
+  ok('jump input has no weight or RIR', $$('.sval').length === 1 && $$('.sval')[0].value === '3');
+  click($$('.guide-btn')[0]);
+  ok('active exercise opens its own demo', !!byText('.sheet h2','Box Jump'));
+  click(byText('.sheet button','Close'));
+  click(byText('.power-entry button','Log jumps'));
+  click(byText('button','Finish session'));
+  ok('jump practice recap counts reps separately', !!byText('.sheet','3 jumps') && !byText('.sheet','lifted'));
+  ok('power practice preserves plan, rotation and check-in countdown', coachPlan === w.eval('JSON.stringify(db.plan)') &&
+    nextDay === w.eval('fallbackPlan().day') && beforeJumps === w.eval('Studio.check().since'));
+  click(byText('.sheet button','Done'));
+  w.eval('db.plan.ex.push({ name:"Lateral Raise", target:"3x10-12 @2RIR" }); render()');
+  const extendedPlan = w.eval('JSON.stringify(db.plan)');
+  click(byText('button','Mix it up'));
+  const mixBefore = $$('.sheet .move').at(-1).textContent;
+  click(byText('.sheet button','Shuffle again'));
+  ok('a shuffle varies the accessory', mixBefore !== $$('.sheet .move').at(-1).textContent);
+  click(byText('.sheet button','Show original'));
+  ok('original preview is unchanged', !$$('.sheet .change-note').length && extendedPlan === w.eval('JSON.stringify(db.plan)'));
+  click(byText('.sheet button','Close'));
+  click($$('.check-card .action')[0]);
+  click(byText('.sheet button','Start check-in'));
+  ok('check-in starts with blank load, five reps and two in reserve', $$('.sval').slice(0,3).map(x => x.value).join('|') === '|5|2');
+  function checkSet(value) {
+    const input = $$('.sval')[0]; input.value = String(value); input.dispatchEvent(new w.Event('change'));
+    click($$('.logbtn')[0]);
+  }
+  click($$('.warmbtn')[0]); checkSet(10);
+  ok('warm-up does not finish a check-in lift or propose its load', $$('.sval')[0].value === '' && !$$('.card.done').length);
+  checkSet(15); checkSet(25);
+  click(byText('button','Finish session'));
+  ok('check-in recap only scores working sets', $$('.sheet .result-line').length === 2 && !!byText('.result-line','17.5') && !!byText('.result-line','29.2'));
+  ok('two results reset reminder without consuming program or coach plan', w.eval('Studio.check().since') === 0 &&
+    !$$('.check-card').length && nextDay === w.eval('fallbackPlan().day') && extendedPlan === w.eval('JSON.stringify(db.plan)'));
+  click(byText('.sheet button','See progress'));
+  ok('badges and results appear in Progress', !!byText('.medal','Jump practice') && !!byText('.medal','Strength check-in') && $$('.check-card .result-line').length === 2);
+  // The quick session above shares a date with a later check-in. Give this one its own date.
+  w.eval('db.sessions.push({id:"extra-quick",quick:true,day:"Easy",date:"2026-11-14",ex:[{name:"Leg Press",sets:[{w:30,r:8,t:"n"}]}]});render()');
+  const chartLine = () => $$('.strength-panel polyline').at(-1).getAttribute('points');
+  const allPoints = chartLine();
+  click(byText('.strength-panel button','Skip Quick Play'));
+  ok('strength filter recalculates the chart and keeps the log', allPoints !== chartLine() && w.eval('db.sessions.some(s => s.quick)'));
+  click(byText('.strength-panel button','All sessions'));
+  ok('strength chart restores all sessions and explains its lifts', allPoints === chartLine() &&
+    $$('.index-lifts button').length === w.eval('C.strengthIndex(db).at(-1).n'));
+  const freq = $$('.frequency select')[0]; freq.value = '0'; freq.dispatchEvent(new w.Event('change'));
+  ok('on-demand mode retains manual check-ins', !!byText('.check-card','On demand') && !!$$('.check-card .action')[0]);
+
   console.log('\nreload mid-session (iOS dropping the app)');
   w.eval(`db.active = { id:'s10', date: LiftCore.today(), day:'Upper A', start:new Date().toISOString(), notes:'', ex:[{ name:'Lat Pulldown', target:'3x10-12 @1RIR 120lb rest 120', sets:[] }] }; save(true); go('today');`);
   vals = $$('.sval'); vals[0].value = '115'; vals[0].dispatchEvent(new w.Event('input'));
   const store = {}; for (let i = 0; i < w.localStorage.length; i++) { const k = w.localStorage.key(i); store[k] = w.localStorage.getItem(k); }
-  const dom2 = new JSDOM(html, { runScripts: 'dangerously', url: 'https://x.github.io/liftlog/', pretendToBeVisual: true }), w2 = dom2.window;
+  const dom2 = phone(), w2 = dom2.window;
   w2.fetch = fakeFetch; w2.scrollTo = () => {}; Object.defineProperty(w2, 'crypto', { value: nodeCrypto.webcrypto }); w2.TextEncoder = TextEncoder; w2.TextDecoder = TextDecoder;
   Object.keys(store).forEach(k => w2.localStorage.setItem(k, store[k]));
   w2.eval('var u = JSON.parse(localStorage.getItem("liftlog.ui")); u.rest = { end: Date.now() + 90000, total: 120, sub: "Next: Lat Pulldown, set 1 of 3" }; localStorage.setItem("liftlog.ui", JSON.stringify(u));');
-  for (const f of ['core.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
+  for (const f of ['core.js', 'quick.js', 'insights.js', 'form-cues.js', 'training.js', 'studio.js', 'momentum.js', 'app.js']) { const sc = w2.document.createElement('script'); sc.textContent = read(f); w2.document.body.appendChild(sc); }
   w2.document.dispatchEvent(new w2.Event('DOMContentLoaded'));
   ok('half-entered weight is back after a reload', w2.document.querySelector('.sval').value === '115');
   ok('rest timer still running after a reload', w2.document.querySelector('#rest').classList.contains('show') && /^1:(2|3)\d$/.test(w2.document.querySelector('#restTime').textContent));

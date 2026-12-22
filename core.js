@@ -129,6 +129,7 @@ function daysAgo(dateStr, ref) {
   const a = new Date((ref || today()) + 'T00:00:00'), b = new Date(dateStr + 'T00:00:00');
   return Math.round((a - b) / 86400000);
 }
+function inWindow(date, days, ref) { const age = daysAgo(date, ref); return age >= 0 && age < days; }
 function addDays(dateStr, n) { const d = new Date(dateStr + 'T00:00:00'); d.setDate(d.getDate() + n); return today(d); }
 const byDateAsc = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : ((a.start || '') < (b.start || '') ? -1 : 1);
 const byDateDesc = (a, b) => -byDateAsc(a, b);
@@ -190,7 +191,7 @@ function warmupFlags(sets, info) {
   sets = sets || [];
   const top = sets.reduce((m, s) => Math.max(m, s.w || 0), 0);
   const firstTop = sets.findIndex(s => (s.w || 0) >= top * 0.9);
-  const guessOk = top > 0 && sets.length >= 2 && !(info && (info.load === 'bw' || info.load === 'assisted'));
+  const guessOk = top > 0 && sets.length >= 2 && !(info && (info.kind === 'power' || info.load === 'bw' || info.load === 'assisted'));
   return sets.map((s, i) => {
     if (s.t === 'w') return true;
     if (s.t === 'n') return false;
@@ -210,6 +211,7 @@ function bodyweightOn(db, date) {
   return db.settings && db.settings.unit === 'kg' ? round1(lb / 2.20462) : lb;
 }
 function effLoad(db, info, w, date) {
+  if (info.kind === 'power') return 0;
   if (info.load === 'bw') return bodyweightOn(db, date) + (w || 0);
   if (info.load === 'assisted') return bodyweightOn(db, date) - Math.abs(w || 0);
   return w || 0;
@@ -220,9 +222,13 @@ function readEntry(db, sess, e) {
   const flags = warmupFlags(e.sets, info);
   const sets = (e.sets || []).map((s, i) => ({ w: s.w, r: s.r, rir: hasRir(s) ? s.rir : '', warm: flags[i], eff: effLoad(db, info, s.w, sess.date), e1: 0 }));
   sets.forEach(s => { s.e1 = s.warm ? 0 : e1rm(s.eff, s.r); });
-  const work = sets.filter(s => !s.warm && s.r > 0);
+  const work = info.kind === 'power' ? [] : sets.filter(s => !s.warm && s.r > 0);
   let top = null; work.forEach(s => { if (!top || s.e1 > top.e1) top = s; });
   return { info, name: info.name, raw: e.name, target: e.target || '', sets, work, top, best: top ? top.e1 : 0 };
+}
+function jumpReps(entry) {
+  if (entry.name !== 'Box Jump' && entry.name !== 'Broad Jump') return 0;
+  return entry.sets.reduce((sum, s) => sum + (!s.warm && Number.isFinite(s.r) && s.r > 0 ? s.r : 0), 0);
 }
 function bestE1rm(sets) { return (sets || []).reduce((m, s) => Math.max(m, e1rm(s.w, s.r)), 0); }
 function sessionVolume(sess, db) {
@@ -303,16 +309,25 @@ function liftSummary(S, ref, opts) {
 
 /* ---------------- training-level analytics ---------------- */
 function sessionDates(db) { return [...new Set((db.sessions || []).map(s => s.date))].sort(); }
-/* Gaps of minGap+ days between consecutive training days. */
-function layoffs(db, minGap) {
-  minGap = minGap || 10; const ds = sessionDates(db), out = [];
+function liftingSessions(db) {
+  return (db.sessions || []).filter(session => {
+    const exercises = session.ex || [];
+    const hasPower = exercises.some(e => exInfo(e.name, db).kind === 'power');
+    return !hasPower || exercises.some(e => readEntry(db, session, e).work.length > 0);
+  });
+}
+function gaps(ds, minGap) {
+  const out = [];
   for (let i = 1; i < ds.length; i++) { const g = daysAgo(ds[i - 1], ds[i]); if (g >= minGap) out.push({ from: ds[i - 1], to: ds[i], days: g }); }
   return out;
 }
-/* First training day after the most recent layoff (or the first session ever). */
+/* Gaps of minGap+ days between consecutive training days. */
+function layoffs(db, minGap) { return gaps(sessionDates(db), minGap || 10); }
+/* First lifting day after the most recent lifting layoff. Power sessions still count toward activity. */
 function blockStart(db) {
-  const L = layoffs(db); if (L.length) return L[L.length - 1].to;
-  return sessionDates(db)[0] || null;
+  const dates = sessionDates({ sessions: liftingSessions(db) });
+  const breaks = gaps(dates, 10);
+  return breaks.length ? breaks[breaks.length - 1].to : dates[0] || null;
 }
 /* Last n calendar weeks (Mon-Sun), oldest first: sessions, hard sets, hard sets by muscle. */
 function weeklyStats(db, n, ref) {
@@ -335,16 +350,21 @@ function region(info) {
 }
 /* One number for "am I getting stronger": every lift with 3+ sessions is scaled so its first
    session = 100, and the index is the average of each lift's most recent value on that date. */
+function indexLifts(db, series) {
+  return Object.keys(series).filter(n => series[n].length >= 3 && series[n][0].best > 0)
+    .map(name => ({ name, S:series[name], reg:region(exInfo(name, db)) })).filter(l => l.reg);
+}
 function strengthIndex(db, series) {
-  series = series || liftSeries(db);
-  const lifts = Object.keys(series).filter(n => series[n].length >= 3 && series[n][0].best > 0)
-    .map(n => ({ S: series[n], reg: region(exInfo(n, db)) })).filter(l => l.reg);
+  // Both axes are chronological. Read each observation once as dates advance.
+  const lifts = indexLifts(db, series || liftSeries(db)).map(l => ({ ...l, i:-1 }));
   const avg = a => a.length ? round1(a.reduce((x, y) => x + y, 0) / a.length) : null;
-  return sessionDates(db).map(d => {
+  return sessionDates({ sessions: liftingSessions(db) }).map(d => {
     const g = { all: [], upper: [], lower: [] };
     lifts.forEach(l => {
-      let p = null; for (const q of l.S) { if (q.date <= d) p = q; else break; }
-      if (!p) return; const v = p.best / l.S[0].best * 100; g.all.push(v); g[l.reg].push(v);
+      while (l.i + 1 < l.S.length && l.S[l.i + 1].date <= d) l.i++;
+      if (l.i < 0) return;
+      const v = l.S[l.i].best / l.S[0].best * 100;
+      g.all.push(v); g[l.reg].push(v);
     });
     return { date: d, all: avg(g.all), upper: avg(g.upper), lower: avg(g.lower), n: g.all.length };
   }).filter(x => x.all !== null);
@@ -352,7 +372,7 @@ function strengthIndex(db, series) {
 /* Every time a lift beat its own best e1RM (first session of a lift is not a PR). Newest first. */
 function prFeed(db, series) {
   series = series || liftSeries(db); const out = [];
-  Object.keys(series).forEach(n => { let best = 0;
+  Object.keys(series).filter(n => exInfo(n, db).kind !== 'power').forEach(n => { let best = 0;
     series[n].forEach((p, i) => { if (p.best > best) { if (i > 0) out.push({ date: p.date, name: n, e1: p.best, prev: best, top: p.top, sid: p.sid }); best = p.best; } });
   });
   return out.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : a.name.localeCompare(b.name));
@@ -363,14 +383,16 @@ function prFeed(db, series) {
    accessories after 4 exposures. Alternatives share the movement pattern, least recent first. */
 function rotation(db, ref) {
   ref = ref || today();
-  const sess = (db.sessions || []).slice().sort(byDateAsc), N = sess.length, app = {};
-  sess.forEach((s, i) => (s.ex || []).forEach((e, pos) => {
-    if (!(e.sets || []).length) return; const n = canon(e.name, db);
-    (app[n] = app[n] || []).push({ i, date: s.date, pos, day: s.day || '' });
-  }));
+  const sess = liftingSessions(db).sort(byDateAsc), N = sess.length, app = {};
+  sess.forEach((s, i) => {
+    (s.ex || []).filter(e => exInfo(e.name, db).kind !== 'power').forEach((e, pos) => {
+      if (!(e.sets || []).length) return; const n = canon(e.name, db);
+      (app[n] = app[n] || []).push({ i, date: s.date, pos, day: s.day || '' });
+    });
+  });
   const pool = {};
   [...new Set([...Object.keys(CATALOG), ...Object.keys((db && db.exercises) || {}), ...Object.keys(app)])].forEach(n => {
-    const info = exInfo(n, db); if (info.pattern === 'other' || canon(n, db) !== n) return;
+    const info = exInfo(n, db); if (info.kind === 'power' || info.pattern === 'other' || canon(n, db) !== n) return;
     (pool[info.pattern + '|' + (info.kind === 'iso' ? 'iso' : 'c')] = pool[info.pattern + '|' + (info.kind === 'iso' ? 'iso' : 'c')] || []).push(n);
   });
   const lastDone = n => app[n] ? app[n][app[n].length - 1].date : null;
@@ -380,7 +402,6 @@ function rotation(db, ref) {
     if (N - 1 - last.i > 10) return;
     let k = A.length - 1; while (k > 0 && A[k].i - A[k - 1].i <= 10) k--;
     const run = A.length - k, since = A[k].date, info = exInfo(n, db);
-    if (info.kind === 'power') return;
     const role = (info.kind === 'lc' || info.kind === 'uc') && last.pos <= 1 ? 'anchor' : 'accessory';
     const weeks = round1(daysAgo(since, ref) / 7);
     const due = role === 'anchor' ? (run >= 6 || (weeks >= 8 && run >= 3)) : run >= 4;
@@ -522,7 +543,8 @@ function fromRepoFiles(meta, yearFiles) {
 function buildDigest(db, ref) {
   ref = ref || today();
   const sessions = (db.sessions || []).slice().sort(byDateDesc);
-  const last28 = sessions.filter(s => daysAgo(s.date, ref) <= 28 && daysAgo(s.date, ref) >= 0);
+  const lastProgram = sessions.find(s => !s.quick && s.checkIn !== true && (db.program?.days || []).some(d => d.day === s.day));
+  const last28 = sessions.filter(s => inWindow(s.date, 28, ref));
   const series = liftSeries(db), bStart = blockStart(db);
   const compactSets = (E) => E.sets.map(s => { const a = [s.w, s.r, s.rir]; if (s.warm) a.push('w'); return a; });
 
@@ -555,7 +577,7 @@ function buildDigest(db, ref) {
   const wk = hardSetsByMuscle(last28, db), weekly = {};
   Object.keys(wk).forEach(k => weekly[k] = round1(wk[k] / 4));
   const bw = (db.bodyweight || []).slice().sort(byDateAsc);
-  const bw7 = bw.filter(x => daysAgo(x.date, ref) <= 7);
+  const bw7 = bw.filter(x => inWindow(x.date, 7, ref));
   const a = db.active;
   const wks = weeklyStats(db, 12, ref), lo = layoffs(db);
   const si = strengthIndex(db, series), siLast = si[si.length - 1], siPeak = si.reduce((m, x) => !m || x.all > m.all ? x : m, null);
@@ -578,6 +600,11 @@ function buildDigest(db, ref) {
     status: {
       today: ref,
       sessions_last_28d: last28.length,
+      last_program_day: lastProgram ? lastProgram.day : null,
+      last_program_date: lastProgram ? lastProgram.date : null,
+      quick_sessions_last_28d: last28.filter(s => s.quick).length,
+      jump_reps_last_28d: last28.reduce((sum, s) => sum + (s.ex || []).reduce((reps, e) =>
+        reps + jumpReps(readEntry(db, s, e)), 0), 0),
       last_session_date: sessions[0] ? sessions[0].date : null,
       days_since_last: sessions[0] ? daysAgo(sessions[0].date, ref) : null,
       weekly_sets_by_muscle_28d: weekly,
@@ -596,11 +623,12 @@ function buildDigest(db, ref) {
     recent_prs: prs.slice(0, 8).map(p => [p.date, p.name, p.e1]),
     rotation: rotation(db, ref).map(r => ({ lift: r.name, day: r.day, role: r.role, pattern: r.pattern, exposures_in_a_row: r.run,
       since: r.since, due_for_swap: r.due, alternatives: r.alternatives.map(x => x.last ? x.name + ' (last ' + x.last + ')' : x.name) })),
-    in_progress: a ? { date: a.date, day: a.day, started: a.start,
+    in_progress: a ? { date: a.date, day: a.day, started: a.start, ...(a.quick ? { quick: true } : {}), ...(a.checkIn === true ? { checkIn: true } : {}),
       ex: (a.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', sets: compactSets(readEntry(db, a, e)) })) } : null,
     lifts,
     recent_sessions: sessions.slice(0, 4).map(s => ({
-      date: s.date, day: s.day, notes: s.notes || '', volume: sessionVolume(s, db),
+      date: s.date, day: s.day, ...(s.quick ? { quick: true } : {}), ...(s.checkIn === true ? { checkIn: true } : {}),
+      notes: s.notes || '', volume: sessionVolume(s, db),
       ex: (s.ex || []).map(e => { const E = readEntry(db, s, e); return { name: E.name, target: E.target, sets: compactSets(E) }; })
     })),
     next_plan: db.plan ? { day: db.plan.day, focus: db.plan.focus || '', date: db.plan.date, ex: (db.plan.ex || []).map(e => e.name + ' | ' + (e.target || '')) } : null
@@ -623,9 +651,9 @@ function b64EncodeUtf8(str) {
 
 const LiftCore = {
   CATALOG, BUILTIN_ALIASES, MUSCLES, MUSCLE_LABEL, KIND_LABEL, LOAD_NOTE, DEFAULT_REST, SCHEMA, DEFAULT_DB, MIGRATIONS,
-  clone, round1, today, daysAgo, addDays, byDateAsc, byDateDesc, hasRir, e1rm, bestE1rm, parseTarget, seedWeight,
-  canon, exInfo, warmupFlags, bodyweightOn, effLoad, readEntry, sessionVolume, hardSetsByMuscle, liftSeries, liftSummary,
-  REP_CAP, weekStart, sessionDates, layoffs, blockStart, weeklyStats, region, strengthIndex, prFeed, rotation,
+  clone, round1, today, daysAgo, addDays, byDateAsc, byDateDesc, inWindow, hasRir, e1rm, bestE1rm, parseTarget, seedWeight,
+  canon, exInfo, warmupFlags, bodyweightOn, effLoad, readEntry, jumpReps, sessionVolume, hardSetsByMuscle, liftSeries, liftSummary,
+  REP_CAP, weekStart, sessionDates, layoffs, blockStart, weeklyStats, region, indexLifts, strengthIndex, prFeed, rotation,
   parseTextPlan, extractPlanBlock, parseAnyPlan, b64urlEncode, b64urlDecode, b64EncodeUtf8,
   migrate, repoFiles, fromRepoFiles, buildDigest, gitBlobSha
 };
