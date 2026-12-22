@@ -1,5 +1,5 @@
 /* The shell is versioned as a unit. Bump VERSION whenever shell files change. */
-const VERSION = 'v5';
+const VERSION = 'v6';
 const SCOPE = self.registration.scope;
 const PREFIX = 'liftlog-shell:' + encodeURIComponent(SCOPE) + ':';
 const CACHE = PREFIX + VERSION;
@@ -7,7 +7,7 @@ const DEMOS = CACHE + ':demos';
 const FILES = [
   'index.html', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.png',
   'insights.js', 'quick.js', 'momentum.css', 'momentum.js',
-  'form-cues.js', 'training.js', 'studio.js'
+  'form-cues.js', 'training.js', 'studio.js', 'builder.js', 'review.js'
 ];
 const ASSETS = new Map(FILES.map(file => [new URL(file, SCOPE).href, file]));
 const INDEX = new URL('index.html', SCOPE).href;

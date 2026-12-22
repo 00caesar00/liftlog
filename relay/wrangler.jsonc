@@ -1,0 +1,9 @@
+{
+  "name": "liftlog-review",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "vars": { "APP_ORIGIN": "https://00caesar00.github.io" },
+  "ratelimits": [
+    { "name": "REVIEWS", "namespace_id": "5089", "simple": { "limit": 4, "period": 60 } }
+  ]
+}

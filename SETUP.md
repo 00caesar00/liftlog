@@ -10,11 +10,11 @@ that is phone-only. If you truly have no computer, see the fallback at the botto
 1. Finish any active workout. Save a **Settings → Data → Download full backup** copy from
    each phone. Sync your current installation before upgrading if your copies agree.
 2. Deploy the application files together, including `quick.js`, `insights.js`,
-   `momentum.js`, `momentum.css`, `training.js`, `form-cues.js`, `studio.js`, `sw.js`
+   `builder.js`, `review.js`, `momentum.js`, `momentum.css`, `training.js`, `form-cues.js`, `studio.js`, `sw.js`
    and the entire `demos/` directory. Leave the entire `data/` folder intact.
    The current v2 layout stays in use. Optional flags identify new quick workouts
-   (`quick`) and check-ins (`checkIn`). Training preferences stay on each device.
-3. Open the app online, close all open LiftLog windows and reopen. Look for Form library
+   (`quick`), custom sessions (`built`) and check-ins (`checkIn`). Training preferences stay on each device.
+3. Open the app online, close all open LiftLog windows and reopen. Look for Build a workout
    on Today. Open any demos you want available offline. Check History on each device before starting another workout.
 4. If sync reports different copies, download a fresh backup and check the remote log.
    **Restore from GitHub** loads one version of the remote log. **Import missing workouts**
@@ -26,6 +26,22 @@ If you see **Saving paused**, another window may have updated the log or device 
 may be full. Download this window's copy before reloading. Keep any active workout in
 the backup until you have checked the most recent copy. Import recovers completed
 sessions only. A full backup excludes the GitHub token and coach API key.
+
+### iPhone updates
+
+Keep your existing Home Screen icon and site data. Back up from that installation
+before updating, especially if you have unsynced sets. Open it online, wait for the
+download, then close the app and any LiftLog tabs. Reopen from the same icon and
+check History. Release 6 shows **Build a workout** on Today and adds **Settings →
+App updates → Check for updates** for later releases. If a workout is missing, save
+copies of both logs before any restore. Do not reset the device log.
+
+### Optional feedback
+
+Use **Review workout** after finishing or open an old workout in History. You can
+edit the preview and paste it into ChatGPT without an API key. To receive feedback
+inside LiftLog, see the [private feedback server guide](relay/README.md). Never put
+an OpenAI key into the phone app, a committed file or a GitHub Pages setting.
 
 ## 1. Create the repo
 
@@ -47,6 +63,7 @@ index.html                 the app shell
 core.js                    data logic (catalog, digest, migrations)
 app.js                     UI and sync
 quick.js  insights.js       short workouts and analytics
+builder.js  review.js       local planning and workout feedback
 momentum.js  momentum.css   Today, recap and Progress
 training.js  studio.js      varied sessions, check-ins and form guidance
 form-cues.js  demos/        written cues and video clips

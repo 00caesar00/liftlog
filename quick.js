@@ -83,7 +83,7 @@ function nextProgram(db = {}) {
   if (!Array.isArray(days) || !days.length) return null;
   const positions = new Map(days.map((d, index) => [d.day, index]));
   const last = (db.sessions || []).slice().sort(C.byDateDesc)
-    .find(s => !s.quick && s.checkIn !== true && positions.has(s.day));
+    .find(s => !s.quick && !s.built && s.checkIn !== true && positions.has(s.day));
   return days[last ? (positions.get(last.day) + 1) % days.length : 0];
 }
 

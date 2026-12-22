@@ -81,6 +81,87 @@ const Momentum = (() => {
     c.append(choices, arrow('Pick a workout', showQuick, 'ink'));
   }
 
+  function builderButton(root) {
+    const b = btn('build-launch', 'Build a workout', () => showBuilder());
+    const icon = sv('svg',{viewBox:'0 0 24 24',width:22,height:22,fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','aria-hidden':'true'});
+    icon.append(sv('path',{d:'M3 6h4m5 0h9M3 12h11m5 0h2M3 18h4m5 0h9'}));
+    for (const [cx,cy] of [[9.5,6],[16.5,12],[9.5,18]]) icon.appendChild(sv('circle',{cx,cy,r:2.5}));
+    b.prepend(icon);
+    b.appendChild(el('span','','20–50 min  →'));
+    root.appendChild(b);
+  }
+
+  function showBuilder(plan = LiftBuilder.build(db)) {
+    if (db.active) return;
+    const opts = { minutes:plan.minutes, focus:plan.focusKey, equipment:plan.equipment, effort:plan.effort, seed:plan.seed };
+    openSheet(sh => {
+      sh.classList.add('builder');
+      const header = el('div','edge');
+      header.append(el('div','eyebrow','Build a workout'),btn('link','Close',closeSheet));
+      const description = el('p','muted small','Choose your time, focus, equipment and effort. Your regular day stays queued.');
+      const settings = el('div','build-settings');
+      const preview = el('div','build-preview');
+      const footer = el('div','build-start');
+      const start = btn('primary big','Start workout  →',() => {
+        if (!plan.ex.length || db.active) return;
+        closeSheet(); startSession(plan);
+      });
+      const estimate = el('div','muted small');
+      estimate.setAttribute('aria-live','polite');
+      footer.append(estimate,start);
+      sh.append(header,description,settings,preview,footer);
+      function row(key, label, choices) {
+        const controls = select(choices, opts[key], value => {
+          if (value === opts[key]) return;
+          opts[key] = value; opts.seed = 0;
+          [...controls.children].forEach((b,i) => b.setAttribute('aria-pressed',String(choices[i][0]===value)));
+          plan = LiftBuilder.build(db,opts); draw();
+        }, label);
+        settings.appendChild(controls);
+      }
+      row('minutes','Time available',[[20,'20 min'],[35,'35 min'],[50,'50 min']]);
+      row('focus','Workout focus',[['full','Full body'],['upper','Upper'],['lower','Lower']]);
+      row('equipment','Equipment',[['gym','Full gym'],['machine','Machines'],['dumbbell','Dumbbells']]);
+      row('effort','Effort',[['easy','Easy'],['regular','Regular']]);
+      const location = el('p','small muted');
+      const line = el('div','edge');
+      const count = el('h3');
+      line.append(count,btn('link','Shuffle all',() => {
+        const old = plan.ex.map(e => e.name).join('|');
+        const next = LiftBuilder.build(db,{...opts,seed:++opts.seed});
+        if (next.ex.map(e => e.name).join('|') === old) return toast('Try different equipment for more options.');
+        plan = next; draw();
+      }));
+      const moves = el('div','moves');
+      preview.append(location,line,moves);
+      function draw() {
+        location.textContent = ({ gym:'Full gym access', machine:'Machines and cables', dumbbell:'Dumbbells and a bench' })[opts.equipment] +
+          ' · ' + (opts.effort === 'easy' ? '4' : '2') + ' reps in reserve';
+        count.textContent = plan.ex.length + (plan.ex.length===1?' exercise':' exercises');
+        moves.replaceChildren();
+        let sets = 0;
+        plan.ex.forEach((e,i) => {
+          const move = el('div','move'), description = el('div','move-description');
+          sets += parseTarget(e.target).sets;
+          description.append(el('strong','',e.name),el('div','muted small',e.target.split(' @')[0] + ' · ' + e.rest + 's rest'));
+          move.appendChild(description);
+          if (LiftBuilder.canSwap(db,plan,i)) {
+            const swap = btn('tiny','Swap',() => {
+              plan = LiftBuilder.swap(db,plan,i,opts); draw();
+              moves.children[i].querySelector('.tiny')?.focus({preventScroll:true});
+            });
+            swap.setAttribute('aria-label','Swap ' + e.name); move.appendChild(swap);
+          }
+          Studio.guideButton(move,e.name,() => showBuilder(plan),true);
+          moves.appendChild(move);
+        });
+        start.disabled = !plan.ex.length;
+        estimate.textContent = plan.ex.length ? sets + ' sets · about ' + plan.estimatedMinutes + ' min' : 'No matching lifts. Try a different setup.';
+      }
+      draw();
+    });
+  }
+
   function showQuick() {
     if (db.active) return;
     openSheet(sh => {
@@ -130,10 +211,11 @@ const Momentum = (() => {
         if (record) Studio.result(sh,record);
         else sh.appendChild(el('p','muted small','No scored sets. Your next check-in is still available.'));
       }
-      if (session.quick || session.checkIn || !sets) {
+      if (session.quick || session.built || session.checkIn || !sets) {
         const next = db.plan || LiftQuick.nextProgram(db);
         if (next) sh.appendChild(el('p','muted small',next.day + ' is still up next.'));
       }
+      sh.appendChild(WorkoutReview.button(session));
       sh.append(arrow('See progress', () => { closeSheet(); offset=0; go('stats'); }, 'primary'),btn('shuffle', 'Done', closeSheet));
     });
   }
@@ -221,5 +303,5 @@ const Momentum = (() => {
     draw();
   }
 
-  return { week, quickCard, showQuick, recap, overview };
+  return { builderButton, week, quickCard, showQuick, recap, overview };
 })();

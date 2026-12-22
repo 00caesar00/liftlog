@@ -17,6 +17,21 @@ A single-user training log that an LLM can read. No backend, no account, no subs
 
 ## Getting back into training
 
+**Build a workout** runs entirely on the device. Pick a time budget of 20, 35 or 50
+minutes, a body area, equipment and effort. Recent use and familiarity inform the first
+suggestion. Swap one movement, shuffle the whole workout, watch a demo or start logging.
+The time is an estimate. A limited equipment selection can produce a shorter workout.
+Loads start blank. Built sessions count toward training and strength check-ins while
+leaving the scheduled day and any saved coach plan in place.
+
+**Review workout** appears after saving and in History. A local summary compares
+similar efforts and identifies a target to revisit. The editable ChatGPT prompt contains
+logged working sets and comparable estimates. Custom movement names become generic
+labels. It excludes notes, dates, profile, body measurements and credentials. Copy and
+paste the preview into ChatGPT if you want feedback. Nothing is sent to a model by
+default. An optional [private feedback server](relay/README.md) can return OpenAI
+feedback in the app. Never enter an OpenAI key into LiftLog.
+
 **Quick Play** on Today gives you a short workout without an API key. Choose about 8, 15 or
 25 minutes and a mixed, upper or lower session. Shuffle for another pairing. The picker
 favors movements you've logged and gives recently trained lifts a break. Pick your own
@@ -121,6 +136,8 @@ test. `test.js` runs every migration against the real v1 log.
 | `index.html` | shell and styles |
 | `core.js` | pure logic: catalog, aliases, warm-ups, e1RM, analytics, rotation, digest, migrations, repo layout |
 | `app.js` | UI, rest timer, Progress screens, GitHub sync, optional Claude API call |
+| `builder.js` | Local workout creation and equipment-aware swaps |
+| `review.js` | Offline review and opt-in feedback |
 | `quick.js` | Short sessions and regular program rotation |
 | `insights.js` | Calendar, comeback counts and period comparisons |
 | `momentum.js`, `momentum.css` | Today, workout picker, recap, interactive Progress overview and theme |

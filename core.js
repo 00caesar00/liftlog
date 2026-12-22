@@ -543,7 +543,7 @@ function fromRepoFiles(meta, yearFiles) {
 function buildDigest(db, ref) {
   ref = ref || today();
   const sessions = (db.sessions || []).slice().sort(byDateDesc);
-  const lastProgram = sessions.find(s => !s.quick && s.checkIn !== true && (db.program?.days || []).some(d => d.day === s.day));
+  const lastProgram = sessions.find(s => !s.quick && !s.built && s.checkIn !== true && (db.program?.days || []).some(d => d.day === s.day));
   const last28 = sessions.filter(s => inWindow(s.date, 28, ref));
   const series = liftSeries(db), bStart = blockStart(db);
   const compactSets = (E) => E.sets.map(s => { const a = [s.w, s.r, s.rir]; if (s.warm) a.push('w'); return a; });
@@ -623,11 +623,11 @@ function buildDigest(db, ref) {
     recent_prs: prs.slice(0, 8).map(p => [p.date, p.name, p.e1]),
     rotation: rotation(db, ref).map(r => ({ lift: r.name, day: r.day, role: r.role, pattern: r.pattern, exposures_in_a_row: r.run,
       since: r.since, due_for_swap: r.due, alternatives: r.alternatives.map(x => x.last ? x.name + ' (last ' + x.last + ')' : x.name) })),
-    in_progress: a ? { date: a.date, day: a.day, started: a.start, ...(a.quick ? { quick: true } : {}), ...(a.checkIn === true ? { checkIn: true } : {}),
+    in_progress: a ? { date: a.date, day: a.day, started: a.start, ...(a.quick ? { quick: true } : {}), ...(a.built ? { built:true, effort:a.effort } : {}), ...(a.checkIn === true ? { checkIn: true } : {}),
       ex: (a.ex || []).map(e => ({ name: canon(e.name, db), target: e.target || '', sets: compactSets(readEntry(db, a, e)) })) } : null,
     lifts,
     recent_sessions: sessions.slice(0, 4).map(s => ({
-      date: s.date, day: s.day, ...(s.quick ? { quick: true } : {}), ...(s.checkIn === true ? { checkIn: true } : {}),
+      date: s.date, day: s.day, ...(s.quick ? { quick: true } : {}), ...(s.built ? { built:true, effort:s.effort } : {}), ...(s.checkIn === true ? { checkIn: true } : {}),
       notes: s.notes || '', volume: sessionVolume(s, db),
       ex: (s.ex || []).map(e => { const E = readEntry(db, s, e); return { name: E.name, target: E.target, sets: compactSets(E) }; })
     })),
